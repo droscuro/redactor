@@ -4,21 +4,50 @@ import {
   isSensitiveKeyName,
   shouldSkipSecretValue,
   makePlaceholder,
-  applyCustomTermsSafe
+  applyCustomTermsSafe,
+  checkSuspiciousEntropy
 } from '../rules/helpers.js';
 import { redactInlineText, redactQueryStringInUrl, redactCookiePairs } from '../engine/inline.js';
 import { processJsonNode } from './json.js';
-import { splitValueAndComment, redactQuotedKeyValue } from './quotes.js';
+import { stripQuotes, splitValueAndComment, redactQuotedKeyValue } from './quotes.js';
 import { createPemTracker, processPemLine, flushPemTracker } from './pem.js';
 
 const HTTP_REQUEST_LINE_RE = /^((?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)\s+)(\S+)(\s+HTTP\/[12](?:\.\d)?.*)$/i;
 const HTTP_RESPONSE_LINE_RE = /^HTTP\/[12](?:\.\d)?\s+\d{3}\b/i;
+const SAFE_STANDARD_HTTP_HEADER_RE = /^(?:Host|User-Agent|Accept(?:-[A-Za-z0-9-]+)?|Content-(?:Type|Length|Encoding|Language|Disposition|Range|Security-Policy)|Cache-Control|Connection|Origin|Referer|Date|Server|Transfer-Encoding|Vary|ETag|If-None-Match|If-Modified-Since|Upgrade-Insecure-Requests|Sec-(?:Fetch-[A-Za-z]+|CH-UA[A-Za-z-]*|WebSocket-(?:Key|Accept|Version|Extensions|Protocol)))$/i;
+
+function tryRedactFormUrlEncodedLine(line, lineNo, opts, ctx) {
+  if (/^\s*(?:#|;|export\s)/.test(line)) return null;
+  const trimmed = line.trim();
+  if (!trimmed.includes('&') || !trimmed.includes('=')) return null;
+
+  const firstAmp = trimmed.indexOf('&');
+  const firstPair = trimmed.slice(0, firstAmp);
+  const firstEq = firstPair.indexOf('=');
+  if (firstEq <= 0) return null;
+
+  const firstKey = firstPair.slice(0, firstEq);
+  const firstVal = firstPair.slice(firstEq + 1);
+  if (!/^[A-Za-z0-9_.%+-]+$/.test(firstKey)) return null;
+  if (/[\s"']/.test(firstVal) || firstVal.includes('://') || firstVal.includes('?')) return null;
+
+  const secondPart = trimmed.slice(firstAmp + 1);
+  if (!/^[A-Za-z0-9_.%+-]+=/.test(secondPart)) return null;
+
+  const leadWs = line.match(/^\s*/)[0];
+  const trailWs = line.match(/\s*$/)[0];
+  const withPrefix = (opts.urls || opts.keys || opts.tokens)
+    ? redactQueryStringInUrl(`?${trimmed}`, `L${lineNo}(form)`, opts, ctx).slice(1)
+    : trimmed;
+  const finalBody = redactInlineText(withPrefix, `L${lineNo}(form)`, opts, ctx);
+  return `${leadWs}${finalBody}${trailWs}`;
+}
 
 /**
  * Dedicated HTTP / plain-text processor.
  * Properly handles multi-message HTTP traces, request-line relative query strings,
- * Cookie / Set-Cookie / Authorization and custom sensitive headers, JSON HTTP bodies
- * (preserving trailing newlines), multiline PEM keys, and ad-hoc KEY=VAL / key: val snippets.
+ * Cookie / Set-Cookie / Authorization and custom sensitive headers, JSON & form-urlencoded
+ * HTTP bodies (preserving trailing newlines), multiline PEM keys, and ad-hoc KEY=VAL / key: val snippets.
  */
 export function processHttpOrPlainText(text, opts, ctx) {
   const lines = text.split(/\r?\n/);
@@ -155,7 +184,7 @@ export function processHttpOrPlainText(text, opts, ctx) {
     }
 
     // Custom sensitive HTTP headers (e.g. X-Vault-Token:, X-Webhook-Secret:) or partial JSON/YAML key: value lines
-    const kvColonMatch = line.match(/^(\s*)(["']?)([A-Za-z_][A-Za-z0-9_.-]*)\2(\s*:\s*)(.+?)(,?)$/);
+    const kvColonMatch = line.match(/^(\s*)(["']?)([A-Za-z_][A-Za-z0-9_./-]*)\2(\s*:\s*)(.+?)(,?)$/);
     if (kvColonMatch && !kvColonMatch[5].startsWith('//')) {
       const [, lead, kQuote, key, sep, valRaw, trailingComma] = kvColonMatch;
       if (!lead && !kQuote && !trailingComma) {
@@ -166,12 +195,23 @@ export function processHttpOrPlainText(text, opts, ctx) {
         result.push(`${lead}${kQuote}${key}${kQuote}${sep}${renderedVal}${trailingComma}`);
         continue;
       }
-      result.push(redactInlineText(line, `L${lineNo}`, opts, ctx));
+      const afterInline = redactInlineText(line, `L${lineNo}`, opts, ctx);
+      if (afterInline === line && !isProtectedKey(key, opts) && !SAFE_STANDARD_HTTP_HEADER_RE.test(key)) {
+        checkSuspiciousEntropy(stripQuotes(valRaw).inner, `L${lineNo}:${key}`, opts, ctx);
+      }
+      result.push(afterInline);
+      continue;
+    }
+
+    // application/x-www-form-urlencoded bodies (e.g. grant_type=client_credentials&client_secret=...)
+    const formEncoded = tryRedactFormUrlEncodedLine(line, lineNo, opts, ctx);
+    if (formEncoded !== null) {
+      result.push(formEncoded);
       continue;
     }
 
     // Ad-hoc KEY=VAL lines pasted inside plain text / logs
-    const envMatch = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_.-]*)(\s*=\s*)(.*)$/);
+    const envMatch = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_./-]*)(\s*=\s*)(.*)$/);
     if (envMatch) {
       const [, prefix, key, eqSep, rest] = envMatch;
       const { valPart, trailingComment } = splitValueAndComment(rest);

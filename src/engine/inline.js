@@ -3,12 +3,14 @@ import {
   HEADER_RULES,
   CLI_FLAG_RULES,
   QUERY_PARAM_RULES,
+  MIN_VALUE_SIGNATURE_LEN,
   VALUE_SIGNATURE_RULES,
   NETWORK_IDENTITY_RULES
 } from '../rules/registry.js';
 import {
   isProtectedKey,
   isIgnoredLiteral,
+  isCookieKeyName,
   makePlaceholder,
   isPrivateOrSpecialIPv4,
   isGlobalUnicastIPv6,
@@ -54,6 +56,17 @@ export function redactQueryStringInUrl(urlStr, location, opts, ctx) {
   return changed ? `${base}?${pairs.join('&')}${hashPart}` : urlStr;
 }
 
+function redactUrlMatchSafely(urlMatch, location, opts, ctx) {
+  let trailingComma = '';
+  let core = urlMatch;
+  if (core.endsWith(',')) {
+    trailingComma = ',';
+    core = core.slice(0, -1);
+  }
+  const redacted = redactQueryStringInUrl(core, location, opts, ctx);
+  return redacted === core ? urlMatch : `${redacted}${trailingComma}`;
+}
+
 export function redactCookiePairs(cookieHeaderValue, location, opts, ctx) {
   return cookieHeaderValue.split(';').map((segment) => {
     const trimmed = segment.trim();
@@ -73,6 +86,35 @@ export function redactCookiePairs(cookieHeaderValue, location, opts, ctx) {
     });
     return `${leadSpace}${name}=${ph}`;
   }).join(';');
+}
+
+function redactHeaderValue(hName, hVal, location, opts, ctx) {
+  const cleanName = hName.trim();
+  if (isProtectedKey(cleanName, opts)) return null;
+  if (isCookieKeyName(cleanName)) {
+    const next = redactCookiePairs(hVal, `${location}:${cleanName}`, opts, ctx);
+    return next === hVal ? null : next;
+  }
+  const authScheme = hVal.match(HEADER_RULES.authSchemePrefix);
+  if (authScheme) {
+    const [, scheme, cred] = authScheme;
+    if (shouldSkipSecretValue(cred, opts)) return null;
+    const ph = makePlaceholder('SECRET', cred.trim(), opts, ctx);
+    ctx.audit.push({
+      location: `${location}:${cleanName}`,
+      rule: `Header ${cleanName}`,
+      detail: `${cred.trim().length} chars → ${ph}`
+    });
+    return `${scheme}${ph}`;
+  }
+  if (shouldSkipSecretValue(hVal, opts)) return null;
+  const ph = makePlaceholder('SECRET', hVal.trim(), opts, ctx);
+  ctx.audit.push({
+    location: `${location}:${cleanName}`,
+    rule: `Header ${cleanName}`,
+    detail: `${hVal.trim().length} chars → ${ph}`
+  });
+  return ph;
 }
 
 function tryRedactEmbeddedJson(text, location, opts, ctx) {
@@ -121,22 +163,32 @@ export function redactInlineText(text, location, opts, ctx, forceUrls = false) {
 
   let out = text;
 
-  if ((opts.urls || forceUrls) && out.includes('://')) {
-    if (out.includes('@')) {
-      NETWORK_IDENTITY_RULES.urlCred.lastIndex = 0;
-      out = out.replace(NETWORK_IDENTITY_RULES.urlCred, (match, scheme, user, pass) => {
-        if (shouldSkipSecretValue(pass, opts)) return match;
-        const ph = makePlaceholder('SECRET', pass, opts, ctx);
-        ctx.audit.push({ location, rule: 'URL credential', detail: `${pass.length} chars → ${ph}` });
-        return `${scheme}${user}:${ph}@`;
-      });
+  if (opts.urls || forceUrls) {
+    if (out.includes('://')) {
+      if (out.includes('@')) {
+        NETWORK_IDENTITY_RULES.urlCred.lastIndex = 0;
+        out = out.replace(NETWORK_IDENTITY_RULES.urlCred, (match, scheme, user, pass) => {
+          if (shouldSkipSecretValue(pass, opts)) return match;
+          const ph = makePlaceholder('SECRET', pass, opts, ctx);
+          ctx.audit.push({ location, rule: 'URL credential', detail: `${pass.length} chars → ${ph}` });
+          return `${scheme}${user}:${ph}@`;
+        });
+      }
+
+      if (out.includes('?')) {
+        NETWORK_IDENTITY_RULES.urlWithQuery.lastIndex = 0;
+        out = out.replace(NETWORK_IDENTITY_RULES.urlWithQuery, (urlMatch) =>
+          redactUrlMatchSafely(urlMatch, location, opts, ctx)
+        );
+      }
     }
 
-    if (out.includes('?')) {
-      NETWORK_IDENTITY_RULES.urlWithQuery.lastIndex = 0;
-      out = out.replace(NETWORK_IDENTITY_RULES.urlWithQuery, (urlMatch) =>
-        redactQueryStringInUrl(urlMatch, location, opts, ctx)
-      );
+    if (out.includes('?') && out.includes('/')) {
+      NETWORK_IDENTITY_RULES.relativeUrlWithQuery.lastIndex = 0;
+      out = out.replace(NETWORK_IDENTITY_RULES.relativeUrlWithQuery, (full, lead, relUrl) => {
+        const redacted = redactUrlMatchSafely(relUrl, location, opts, ctx);
+        return redacted === relUrl ? full : `${lead}${redacted}`;
+      });
     }
   }
 
@@ -152,43 +204,63 @@ export function redactInlineText(text, location, opts, ctx, forceUrls = false) {
         const headerMatch = out.match(HEADER_RULES.sensitiveHeaderLine);
         if (headerMatch) {
           const [, lead, hName, sep, hVal] = headerMatch;
-          if (!isProtectedKey(hName, opts)) {
-            const authScheme = hVal.match(HEADER_RULES.authSchemePrefix);
-            if (authScheme) {
-              const [, scheme, cred] = authScheme;
-              if (!shouldSkipSecretValue(cred, opts)) {
-                const ph = makePlaceholder('SECRET', cred.trim(), opts, ctx);
-                ctx.audit.push({
-                  location: `${location}:${hName}`,
-                  rule: `Header ${hName}`,
-                  detail: `${cred.trim().length} chars → ${ph}`
-                });
-                out = `${lead}${hName}${sep}${scheme}${ph}`;
-              }
-            } else if (!shouldSkipSecretValue(hVal, opts)) {
-              const ph = makePlaceholder('SECRET', hVal.trim(), opts, ctx);
-              ctx.audit.push({
-                location: `${location}:${hName}`,
-                rule: `Header ${hName}`,
-                detail: `${hVal.trim().length} chars → ${ph}`
-              });
-              out = `${lead}${hName}${sep}${ph}`;
-            }
+          const nextVal = redactHeaderValue(hName, hVal, location, opts, ctx);
+          if (nextVal !== null) {
+            out = `${lead}${hName}${sep}${nextVal}`;
           }
+        } else if (out.includes('"') || out.includes("'")) {
+          HEADER_RULES.inlineQuotedHeader.lastIndex = 0;
+          out = out.replace(
+            HEADER_RULES.inlineQuotedHeader,
+            (match, dqName, dqSep, dqVal, sqName, sqSep, sqVal, edqName, edqSep, edqVal) => {
+              const quote = dqName !== undefined ? '"' : (sqName !== undefined ? "'" : '\\"');
+              const hName = dqName !== undefined ? dqName : (sqName !== undefined ? sqName : edqName);
+              const sep = dqSep !== undefined ? dqSep : (sqSep !== undefined ? sqSep : edqSep);
+              const hVal = dqVal !== undefined ? dqVal : (sqVal !== undefined ? sqVal : edqVal);
+              const nextVal = redactHeaderValue(hName, hVal, location, opts, ctx);
+              if (nextVal === null) return match;
+              return `${quote}${hName}${sep}${nextVal}${quote}`;
+            }
+          );
         }
       }
     }
 
     if (out.includes('--')) {
       CLI_FLAG_RULES.inlineFlag.lastIndex = 0;
-      out = out.replace(CLI_FLAG_RULES.inlineFlag, (match, prefix, dqVal, sqVal, bareVal) => {
-        const secretVal = dqVal !== undefined ? dqVal : (sqVal !== undefined ? sqVal : bareVal);
+      out = out.replace(CLI_FLAG_RULES.inlineFlag, (match, flag, sep, escDqVal, dqVal, sqVal, bareVal) => {
+        if (bareVal !== undefined && /^\s+$/.test(sep) && bareVal.startsWith('-')) {
+          return match;
+        }
+        const secretVal = escDqVal !== undefined
+          ? escDqVal
+          : (dqVal !== undefined ? dqVal : (sqVal !== undefined ? sqVal : bareVal));
         if (shouldSkipSecretValue(secretVal, opts)) return match;
-        const quote = dqVal !== undefined ? '"' : (sqVal !== undefined ? "'" : '');
+        const quote = escDqVal !== undefined ? '\\"' : (dqVal !== undefined ? '"' : (sqVal !== undefined ? "'" : ''));
         const ph = makePlaceholder('SECRET', secretVal, opts, ctx);
         ctx.audit.push({ location, rule: 'Sensitive CLI flag', detail: `${secretVal.length} chars → ${ph}` });
-        return `${prefix}${quote}${ph}${quote}`;
+        return `${flag}${sep}${quote}${ph}${quote}`;
       });
+    }
+
+    if (out.includes(':') && (/\bcurl\b/i.test(out) || out.includes('--proxy-user'))) {
+      CLI_FLAG_RULES.curlUserFlag.lastIndex = 0;
+      out = out.replace(
+        CLI_FLAG_RULES.curlUserFlag,
+        (match, flag, sep, eUser, ePass, dqUser, dqPass, sqUser, sqPass, bUser, bPass) => {
+          const user = eUser !== undefined
+            ? eUser
+            : (dqUser !== undefined ? dqUser : (sqUser !== undefined ? sqUser : bUser));
+          const pass = ePass !== undefined
+            ? ePass
+            : (dqPass !== undefined ? dqPass : (sqPass !== undefined ? sqPass : bPass));
+          if (shouldSkipSecretValue(pass, opts)) return match;
+          const quote = eUser !== undefined ? '\\"' : (dqUser !== undefined ? '"' : (sqUser !== undefined ? "'" : ''));
+          const ph = makePlaceholder('SECRET', pass, opts, ctx);
+          ctx.audit.push({ location, rule: 'CLI basic auth credential', detail: `${pass.length} chars → ${ph}` });
+          return `${flag}${sep}${quote}${user}:${ph}${quote}`;
+        }
+      );
     }
 
     if (out.includes('Bearer') || out.includes('Basic')) {
@@ -202,15 +274,17 @@ export function redactInlineText(text, location, opts, ctx, forceUrls = false) {
       });
     }
 
-    for (const rule of VALUE_SIGNATURE_RULES) {
-      if (rule.quickCheck && !out.includes(rule.quickCheck)) continue;
-      rule.pattern.lastIndex = 0;
-      out = out.replace(rule.pattern, (full) => {
-        if (PLACEHOLDER_RULES.alreadyRedacted.test(full) || isIgnoredLiteral(full, opts)) return full;
-        const ph = makePlaceholder(rule.category, full, opts, ctx);
-        ctx.audit.push({ location, rule: rule.name, detail: `${full.length} chars → ${ph}` });
-        return ph;
-      });
+    if (out.length >= MIN_VALUE_SIGNATURE_LEN) {
+      for (const rule of VALUE_SIGNATURE_RULES) {
+        if (rule.quickCheck && !out.includes(rule.quickCheck)) continue;
+        rule.pattern.lastIndex = 0;
+        out = out.replace(rule.pattern, (full) => {
+          if (PLACEHOLDER_RULES.alreadyRedacted.test(full) || isIgnoredLiteral(full, opts)) return full;
+          const ph = makePlaceholder(rule.category, full, opts, ctx);
+          ctx.audit.push({ location, rule: rule.name, detail: `${full.length} chars → ${ph}` });
+          return ph;
+        });
+      }
     }
   }
 
@@ -231,6 +305,8 @@ export function redactInlineText(text, location, opts, ctx, forceUrls = false) {
         if (isPrivateOrSpecialIPv4(ip) || isIgnoredLiteral(ip, opts)) return ip;
         const prev = offset > 0 ? fullStr[offset - 1] : '';
         if (/[vV\d.-]/.test(prev)) return ip;
+        const afterIdx = offset + ip.length;
+        if (fullStr[afterIdx] === '.' && /\d/.test(fullStr[afterIdx + 1] || '')) return ip;
         const ph = makePlaceholder('IP', ip, opts, ctx);
         ctx.audit.push({ location, rule: 'Public IPv4', detail: `${ip.length} chars → ${ph}` });
         return ph;

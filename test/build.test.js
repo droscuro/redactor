@@ -20,10 +20,10 @@ describe('Zero-Dependency Single-File & GitHub Pages Builds', () => {
 
     const html = fs.readFileSync(res.outPath, 'utf8');
 
-    // Verify strict offline CSP
+    // Verify strict offline CSP including object-src, base-uri, and form-action 'none'
     assert.ok(
-      html.includes(`content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';"`),
-      'Single-file HTML must declare strict default-src none CSP'
+      html.includes(`content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none';"`),
+      'Single-file HTML must declare strict default-src none CSP with base-uri and form-action restrictions'
     );
 
     // Verify zero external scripts, stylesheets, or fonts

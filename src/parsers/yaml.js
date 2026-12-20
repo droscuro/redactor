@@ -3,7 +3,8 @@ import {
   isProtectedKey,
   isSensitiveKeyName,
   shouldSkipSecretValue,
-  makePlaceholder
+  makePlaceholder,
+  checkSuspiciousEntropy
 } from '../rules/helpers.js';
 import { redactInlineText } from '../engine/inline.js';
 import { redactKeyValue } from '../engine/keyValue.js';
@@ -141,7 +142,7 @@ export function redactYamlFlowSequence(str, location, opts, ctx) {
     }
 
     const eqIdx = unquoted.indexOf('=');
-    if (eqIdx > 0 && /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(unquoted.slice(0, eqIdx))) {
+    if (eqIdx > 0 && /^[A-Za-z_][A-Za-z0-9_./-]*$/.test(unquoted.slice(0, eqIdx))) {
       const k = unquoted.slice(0, eqIdx);
       const v = unquoted.slice(eqIdx + 1);
       const newVal = redactKeyValue(k, v, `${location}.${k}`, opts, ctx);
@@ -150,7 +151,12 @@ export function redactYamlFlowSequence(str, location, opts, ctx) {
     }
 
     const newVal = redactInlineText(unquoted, itemLoc, opts, ctx);
-    if (newVal === unquoted) return rawItem;
+    if (newVal === unquoted) {
+      if (!unquoted.startsWith('-')) {
+        checkSuspiciousEntropy(unquoted, itemLoc, opts, ctx);
+      }
+      return rawItem;
+    }
     return `${itemLead}${wrapQuote(newVal, quote)}${itemTrail}`;
   });
 
@@ -241,11 +247,19 @@ function flushMultilineSensitiveBlock(state, opts, ctx, result) {
   }
 }
 
+function matchYamlMappingLine(str) {
+  return (
+    str.match(/^(\s*(?:-\s+)?)(["'])([A-Za-z0-9_.-][A-Za-z0-9_./-]*)\2(\s*:\s*)(.*)$/) ||
+    str.match(/^(\s*(?:-\s+)?)()([A-Za-z0-9_.-][A-Za-z0-9_./-]*)(\s*:(?:\s+|$))(.*)$/)
+  );
+}
+
 export function processYamlText(text, opts, ctx) {
   const lines = text.split(/\r?\n/);
   const result = [];
   const pemTracker = createPemTracker();
   let multilineState = null;
+  let pendingWrappedKey = null;
   let pendingYamlCliFlag = null;
 
   for (let i = 0; i < lines.length; i++) {
@@ -267,6 +281,7 @@ export function processYamlText(text, opts, ctx) {
 
     if (processPemLine(line, lineNo, pemTracker, opts, ctx, result)) {
       pendingYamlCliFlag = null;
+      pendingWrappedKey = null;
       continue;
     }
 
@@ -280,7 +295,7 @@ export function processYamlText(text, opts, ctx) {
       const cPrefixMatch = line.match(/^(\s*#+\s*)(.*)$/);
       if (cPrefixMatch) {
         const [, cPrefix, cBody] = cPrefixMatch;
-        const cListEnv = cBody.match(/^(-\s+)(["']?)([A-Za-z_][A-Za-z0-9_.-]*)=(.*)$/);
+        const cListEnv = cBody.match(/^(-\s+)(["']?)([A-Za-z_][A-Za-z0-9_./-]*)=(.*)$/);
         if (cListEnv) {
           const [, lPref, lq, k, rest] = cListEnv;
           if (lq) {
@@ -298,7 +313,7 @@ export function processYamlText(text, opts, ctx) {
           }
           continue;
         }
-        const cMap = cBody.match(/^((?:-\s+)?)(["']?)([A-Za-z0-9_.-][A-Za-z0-9_./-]*)\2(\s*:(?:\s+|$))(.*)$/);
+        const cMap = matchYamlMappingLine(cBody);
         if (cMap && cMap[5].trim()) {
           const [, mPref, kq, k, sep, rest] = cMap;
           const { valPart, trailingComment } = splitValueAndComment(rest);
@@ -318,7 +333,7 @@ export function processYamlText(text, opts, ctx) {
           result.push(`${cPrefix}${mPref}${kq}${k}${kq}${sep}${rv}${safeTrail}`);
           continue;
         }
-        const cBareEnv = cBody.match(/^((?:export\s+)?)([A-Za-z_][A-Za-z0-9_.-]*)(\s*=\s*)(.*)$/);
+        const cBareEnv = cBody.match(/^((?:export\s+)?)([A-Za-z_][A-Za-z0-9_./-]*)(\s*=\s*)(.*)$/);
         if (cBareEnv) {
           const [, ePref, k, eqSep, rest] = cBareEnv;
           const { valPart, trailingComment } = splitValueAndComment(rest);
@@ -330,6 +345,34 @@ export function processYamlText(text, opts, ctx) {
       }
       result.push(redactInlineText(line, `L${lineNo} (comment)`, opts, ctx));
       continue;
+    }
+
+    // Handle sensitive YAML key whose scalar value was wrapped onto the next indented line
+    if (pendingWrappedKey !== null) {
+      const wrappedInfo = pendingWrappedKey;
+      pendingWrappedKey = null;
+      if (
+        indent > wrappedInfo.baseIndent &&
+        trimmed !== '-' &&
+        !trimmed.startsWith('- ') &&
+        !matchYamlMappingLine(line)
+      ) {
+        const leadWs = line.slice(0, indent);
+        const { valPart, trailingComment } = splitValueAndComment(line.slice(indent));
+        const valTrimmed = valPart.trim();
+        const safeComment = trailingComment ? redactInlineText(trailingComment, `L${lineNo} (comment)`, opts, ctx) : '';
+        if (valTrimmed.startsWith('{') && valTrimmed.endsWith('}')) {
+          result.push(`${leadWs}${redactYamlFlowMapping(valPart, `L${lineNo}:${wrappedInfo.key}`, opts, ctx)}${safeComment}`);
+          continue;
+        }
+        if (valTrimmed.startsWith('[') && valTrimmed.endsWith(']')) {
+          result.push(`${leadWs}${redactYamlFlowSequence(valPart, `L${lineNo}:${wrappedInfo.key}`, opts, ctx)}${safeComment}`);
+          continue;
+        }
+        const renderedVal = redactQuotedKeyValue(wrappedInfo.key, valPart, `L${lineNo}:${wrappedInfo.key}`, opts, ctx);
+        result.push(`${leadWs}${renderedVal}${safeComment}`);
+        continue;
+      }
     }
 
     const bareListMatch = line.match(/^(\s*-\s+)(.*)$/);
@@ -354,8 +397,8 @@ export function processYamlText(text, opts, ctx) {
       pendingYamlCliFlag = null;
     }
 
-    // YAML list environment item: - KEY=VALUE, - "KEY=VALUE" or - KEY="VALUE"
-    const listEnvMatch = line.match(/^(\s*-\s+)(["']?)([A-Za-z_][A-Za-z0-9_.-]*)=(.*)$/);
+    // YAML list environment item: - KEY=VALUE, - "KEY=VALUE" or - KEY="VALUE" (supports slash keys)
+    const listEnvMatch = line.match(/^(\s*-\s+)(["']?)([A-Za-z_][A-Za-z0-9_./-]*)=(.*)$/);
     if (listEnvMatch) {
       const [, prefix, leadQuote, key, rest] = listEnvMatch;
       if (leadQuote) {
@@ -374,15 +417,15 @@ export function processYamlText(text, opts, ctx) {
       continue;
     }
 
-    // YAML key: value mapping (supports Docker/Kubernetes keys with slashes like app.kubernetes.io/api-key)
-    const mapMatch = line.match(/^(\s*(?:-\s+)?)(["']?)([A-Za-z0-9_.-][A-Za-z0-9_./-]*)\2(\s*:(?:\s+|$))(.*)$/);
+    // YAML key: value mapping (supports Docker/Kubernetes slash keys and compact quoted JSON keys)
+    const mapMatch = matchYamlMappingLine(line);
     if (mapMatch) {
       const [, prefix, kQuote, key, sep, rest] = mapMatch;
       const trimmedRest = rest.trim();
 
       if (/^[|>](?:[+-]?\d*|\d+[+-]?)(?:\s+#.*)?$/.test(trimmedRest)) {
         if (opts.keys && !isProtectedKey(key, opts) && isSensitiveKeyName(key)) {
-          multilineState = { baseIndent: indent, key, startLineNo: lineNo, lines: [] };
+          multilineState = { baseIndent: prefix.length, key, startLineNo: lineNo, lines: [] };
         }
         const { valPart, trailingComment } = splitValueAndComment(rest);
         const safeComment = trailingComment ? redactInlineText(trailingComment, `L${lineNo} (comment)`, opts, ctx) : '';
@@ -391,6 +434,9 @@ export function processYamlText(text, opts, ctx) {
       }
 
       if (!trimmedRest || trimmedRest.startsWith('#')) {
+        if (opts.keys && !isProtectedKey(key, opts) && isSensitiveKeyName(key)) {
+          pendingWrappedKey = { key, baseIndent: prefix.length, lineNo };
+        }
         result.push(trimmedRest.startsWith('#') ? redactInlineText(line, `L${lineNo} (comment)`, opts, ctx) : line);
         continue;
       }
@@ -413,28 +459,84 @@ export function processYamlText(text, opts, ctx) {
         continue;
       }
 
-      const renderedVal = redactQuotedKeyValue(key, valPart, `L${lineNo}:${key}`, opts, ctx);
-      result.push(`${prefix}${kQuote}${key}${kQuote}${sep}${renderedVal}${safeComment}`);
+      let trailingJsonComma = '';
+      let effectiveValPart = valPart;
+      if (kQuote && !quoteEndsValue(valPart) && valTrimmed.endsWith(',')) {
+        const commaPos = valPart.lastIndexOf(',');
+        effectiveValPart = valPart.slice(0, commaPos);
+        trailingJsonComma = valPart.slice(commaPos);
+      }
+
+      const renderedVal = redactQuotedKeyValue(key, effectiveValPart, `L${lineNo}:${key}`, opts, ctx);
+      result.push(`${prefix}${kQuote}${key}${kQuote}${sep}${renderedVal}${trailingJsonComma}${safeComment}`);
       continue;
+    }
+
+    // Root-level or standalone flow mapping / single-line malformed JSON object
+    if (trimmed.startsWith('{')) {
+      const { valPart, trailingComment } = splitValueAndComment(line);
+      let coreFlow = valPart;
+      let trailingComma = '';
+      if (coreFlow.trim().endsWith('},')) {
+        const cIdx = coreFlow.lastIndexOf(',');
+        trailingComma = coreFlow.slice(cIdx);
+        coreFlow = coreFlow.slice(0, cIdx);
+      }
+      if (coreFlow.trim().endsWith('}')) {
+        const safeComment = trailingComment ? redactInlineText(trailingComment, `L${lineNo} (comment)`, opts, ctx) : '';
+        result.push(`${redactYamlFlowMapping(coreFlow, `L${lineNo}`, opts, ctx)}${trailingComma}${safeComment}`);
+        continue;
+      }
+    }
+
+    // Root-level or standalone flow sequence / single-line malformed JSON array
+    if (trimmed.startsWith('[')) {
+      const { valPart, trailingComment } = splitValueAndComment(line);
+      let coreSeq = valPart;
+      let trailingComma = '';
+      if (coreSeq.trim().endsWith('],')) {
+        const cIdx = coreSeq.lastIndexOf(',');
+        trailingComma = coreSeq.slice(cIdx);
+        coreSeq = coreSeq.slice(0, cIdx);
+      }
+      if (coreSeq.trim().endsWith(']')) {
+        const safeComment = trailingComment ? redactInlineText(trailingComment, `L${lineNo} (comment)`, opts, ctx) : '';
+        result.push(`${redactYamlFlowSequence(coreSeq, `L${lineNo}`, opts, ctx)}${trailingComma}${safeComment}`);
+        continue;
+      }
     }
 
     if (bareListMatch) {
       const { valPart, trailingComment } = splitValueAndComment(bareListMatch[2]);
       const valTrimmed = valPart.trim();
+      const safeComment = trailingComment ? redactInlineText(trailingComment, `L${lineNo} (comment)`, opts, ctx) : '';
       if (valTrimmed.startsWith('{') && valTrimmed.endsWith('}')) {
-        const safeComment = trailingComment ? redactInlineText(trailingComment, `L${lineNo} (comment)`, opts, ctx) : '';
         result.push(`${bareListMatch[1]}${redactYamlFlowMapping(valPart, `L${lineNo}`, opts, ctx)}${safeComment}`);
         continue;
       }
-      const { inner } = stripQuotes(valPart);
+      if (valTrimmed.startsWith('[') && valTrimmed.endsWith(']')) {
+        result.push(`${bareListMatch[1]}${redactYamlFlowSequence(valPart, `L${lineNo}`, opts, ctx)}${safeComment}`);
+        continue;
+      }
+      const { quote, inner } = stripQuotes(valPart);
       if (CLI_FLAG_RULES.sensitiveFlagName.test(inner)) {
         pendingYamlCliFlag = inner;
         result.push(line);
         continue;
       }
+      const newInner = redactInlineText(inner, `L${lineNo}`, opts, ctx);
+      if (newInner !== inner) {
+        result.push(`${bareListMatch[1]}${wrapQuote(newInner, quote)}${safeComment}`);
+        continue;
+      }
+      if (!inner.startsWith('-')) {
+        checkSuspiciousEntropy(inner, `L${lineNo}`, opts, ctx);
+      }
+      result.push(`${bareListMatch[1]}${valPart}${safeComment}`);
+      continue;
     }
 
-    const bareEnvMatch = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_.-]*)(\s*=\s*)(.*)$/);
+    const bareEnvMatch = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_./-]*)(\s*=\s*)(.*)$/);
     if (bareEnvMatch) {
       const [, prefix, key, eqSep, rest] = bareEnvMatch;
       const { valPart, trailingComment } = splitValueAndComment(rest);
@@ -451,4 +553,9 @@ export function processYamlText(text, opts, ctx) {
   flushPemTracker(pemTracker, lines.length, opts, ctx, result);
 
   return result.join('\n');
+}
+
+function quoteEndsValue(valPart) {
+  const t = valPart.trim();
+  return t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")));
 }

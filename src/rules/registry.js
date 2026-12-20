@@ -11,8 +11,10 @@
 
 export const PLACEHOLDER_RULES = Object.freeze({
   tokenSplit: /(<REDACTED(?:_[A-Z0-9-]+)*>|\[REDACTED(?:_[A-Z0-9-]+)*\])/gi,
+  containsPlaceholder: /(?:<REDACTED(?:_[A-Z0-9-]+)*>|\[REDACTED(?:_[A-Z0-9-]+)*\])/i,
   alreadyRedacted: /^(?:<REDACTED(?:_[A-Z0-9-]+)*>|\[REDACTED(?:_[A-Z0-9-]+)*\]|\*{2,3}REDACTED(?:_[A-Z0-9-]+)*\*{2,3}|REDACTED|CHANGEME|YOUR_[A-Z0-9_]+|TU_[A-Z0-9_]+|xxx+)$/i,
-  envRef: /^\$\{?[A-Za-z_][A-Za-z0-9_]*(?::?[-+?][^}]*)?\}?$/,
+  envRef: /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::?\?[^}]*)?\})$/,
+  envDefaultInterpolation: /^(\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=+])([^}]*)(\})$/,
   safeLiterals: /^(?:true|false|yes|no|on|off|null|none|enabled|disabled|auto|default|production|development|localhost|\d{1,6})$/i
 });
 
@@ -43,9 +45,15 @@ export const SENSITIVE_KEY_RULES = Object.freeze({
   ]
 });
 
+const INLINE_HEADER_NAMES = 'Authorization|Proxy-Authorization|X-API-Key|Api-Key|X-Auth-Token|X-CSRF-Token|X-XSRF-Token|CSRF-Token|X-Access-Token|X-Vault-Token|X-Webhook-Secret';
+
 export const HEADER_RULES = Object.freeze({
-  sensitiveHeaderLine: /^(\s*)(Authorization|Proxy-Authorization|X-API-Key|Api-Key|X-Auth-Token|X-CSRF-Token|X-XSRF-Token|CSRF-Token|X-Access-Token)(\s*:\s*)(.+)$/i,
+  sensitiveHeaderLine: new RegExp(`^(\\s*)(${INLINE_HEADER_NAMES})(\\s*:\\s*)(.+)$`, 'i'),
   cookieHeaderLine: /^(\s*)(Cookie|Set-Cookie)(\s*:\s*)(.+)$/i,
+  inlineQuotedHeader: new RegExp(
+    `(?:"(\\s*(?:${INLINE_HEADER_NAMES}|Cookie|Set-Cookie))(\\s*:\\s*)([^"\\r\\n]+)"|'(\\s*(?:${INLINE_HEADER_NAMES}|Cookie|Set-Cookie))(\\s*:\\s*)([^'\\r\\n]+)'|\\\\"(\\s*(?:${INLINE_HEADER_NAMES}|Cookie|Set-Cookie))(\\s*:\\s*)([^"\\\\\\r\\n]+)\\\\")`,
+    'gi'
+  ),
   cookieKey: /^(?:cookie|set-cookie)$/i,
   authHeaderKey: /^(?:authorization|proxy-authorization)$/i,
   cookieAttribute: /^(?:path|domain|expires|max-age|secure|httponly|samesite|priority|partitioned)$/i,
@@ -55,7 +63,8 @@ export const HEADER_RULES = Object.freeze({
 
 export const CLI_FLAG_RULES = Object.freeze({
   sensitiveFlagName: /^--(?:password|passwd|pass|token|api-key|apikey|secret|master-key|auth-token|authkey|preauthkey|private-key|client-secret|webhook-secret|license-key|access-key|secret-key|signing-key|encryption-key|passphrase)$/i,
-  inlineFlag: /(--(?:password|passwd|pass|token|api-key|apikey|secret|master-key|auth-token|authkey|preauthkey|private-key|client-secret|webhook-secret|license-key|access-key|secret-key|signing-key|encryption-key|passphrase)(?:=|\s+))(?:"([^"]+)"|'([^']+)'|([^\s"',\]]+))/gi
+  inlineFlag: /(--(?:password|passwd|pass|token|api-key|apikey|secret|master-key|auth-token|authkey|preauthkey|private-key|client-secret|webhook-secret|license-key|access-key|secret-key|signing-key|encryption-key|passphrase))(=|\s+)(?:\\"([^"\\\r\n]+)\\"|"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'\\,\]]+))/gi,
+  curlUserFlag: /((?:^|\s)(?:--proxy-user|--user|-u))(=|\s+)(?:\\"([^"\\\r\n:]+):([^"\\\r\n]+)\\"|"([^"\r\n:]+):([^"\r\n]+)"|'([^'\r\n:]+):([^'\r\n]+)'|([^\s"'\\:]+):([^\s"'\\]+))/gi
 });
 
 export const QUERY_PARAM_RULES = Object.freeze({
@@ -65,8 +74,10 @@ export const QUERY_PARAM_RULES = Object.freeze({
 export const PEM_RULES = Object.freeze({
   beginLine: /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----/,
   endLine: /-----END [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----/,
-  inlineBlock: /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----/g
+  inlineBlock: /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,65536}?-----END [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----/g
 });
+
+export const MIN_VALUE_SIGNATURE_LEN = 15;
 
 export const VALUE_SIGNATURE_RULES = Object.freeze([
   {
@@ -98,7 +109,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     layer: 2,
     priority: 20,
     quickCheck: 'sk-',
-    pattern: /\bsk-(?:proj-|svcacct-|ant-[a-z0-9]+-)?[A-Za-z0-9_-]{20,}\b/g,
+    pattern: /\bsk-(?:proj-|svcacct-|ant-[a-z0-9]+-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
     description: 'Matches OpenAI and Anthropic secret API keys.',
     falsePositives: ['sk-short']
   },
@@ -108,6 +119,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     category: 'SECRET',
     layer: 2,
     priority: 30,
+    quickCheck: 'gh',
     pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
     description: 'Matches classic and fine-grained GitHub personal access and OAuth tokens.',
     falsePositives: ['ghp_short']
@@ -119,7 +131,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     layer: 2,
     priority: 32,
     quickCheck: 'glpat-',
-    pattern: /\bglpat-[A-Za-z0-9_-]{20,}\b/g,
+    pattern: /\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
     description: 'Matches GitLab personal, group, and project access tokens.',
     falsePositives: []
   },
@@ -163,7 +175,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     layer: 2,
     priority: 40,
     quickCheck: 'AIza',
-    pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g,
+    pattern: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
     description: 'Matches Google Cloud / Maps / Firebase API keys.',
     falsePositives: []
   },
@@ -173,6 +185,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     category: 'SECRET',
     layer: 2,
     priority: 50,
+    quickCheck: 'IA',
     pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
     description: 'Matches AWS IAM access key IDs.',
     falsePositives: []
@@ -195,7 +208,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     layer: 2,
     priority: 60,
     quickCheck: 'tskey-',
-    pattern: /\btskey-[a-z]+-[A-Za-z0-9_-]{10,}\b/g,
+    pattern: /\btskey-[a-z]+-[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
     description: 'Matches Tailscale pre-auth and API keys.',
     falsePositives: []
   },
@@ -205,6 +218,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     category: 'SECRET',
     layer: 2,
     priority: 70,
+    quickCheck: 'k_',
     pattern: /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g,
     description: 'Matches Stripe secret and restricted keys.',
     falsePositives: ['pk_live_... (publishable keys are ignored)']
@@ -215,7 +229,8 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     category: 'SECRET',
     layer: 2,
     priority: 80,
-    pattern: /\b(?:xox[baprs]-[0-9A-Za-z-]{10,}|xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+)\b/g,
+    quickCheck: 'x',
+    pattern: /\b(?:xox[baprs]-[0-9A-Za-z-]{10,}|xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+)(?![0-9A-Za-z-])/g,
     description: 'Matches Slack bot, user, and app-level tokens.',
     falsePositives: []
   },
@@ -226,7 +241,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     layer: 2,
     priority: 90,
     quickCheck: 'SG.',
-    pattern: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g,
+    pattern: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
     description: 'Matches SendGrid API keys.',
     falsePositives: []
   },
@@ -248,7 +263,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     layer: 2,
     priority: 110,
     quickCheck: ':',
-    pattern: /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
+    pattern: /\b\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
     description: 'Matches Telegram Bot API tokens.',
     falsePositives: []
   },
@@ -259,28 +274,29 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
     layer: 2,
     priority: 120,
     quickCheck: 'eyJ',
-    pattern: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+    pattern: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
     description: 'Matches three-segment JSON Web Tokens.',
     falsePositives: []
   },
   {
     id: 'password_hash',
-    name: 'Password Hash (bcrypt / apr1 / argon2 / crypt)',
+    name: 'Password Hash (bcrypt / apr1 / argon2 / yescrypt / crypt)',
     category: 'HASH',
     layer: 2,
     priority: 130,
     quickCheck: '$',
-    pattern: /(?:\$\$?2[aby]\$\$?\d{2}\$\$?[./A-Za-z0-9]{53}|\$\$?apr1\$\$?[./A-Za-z0-9$]{20,}|\$\$?argon2(?:id|i|d)\$\$?v=\d+\$\$?m=\d+,t=\d+,p=\d+\$\$?[A-Za-z0-9+/=]+\$\$?[A-Za-z0-9+/=]+|\$\$?[56]\$\$?(?:rounds=\d+\$\$?)?[./A-Za-z0-9]{8,16}\$\$?[./A-Za-z0-9]{43,86})/g,
-    description: 'Matches bcrypt, Apache apr1, Argon2, and SHA-256/SHA-512 crypt hashes (including Traefik $$ escaping).',
+    pattern: /(?:\$\$?2[abxy]\$\$?\d{2}\$\$?[./A-Za-z0-9]{53}|\$\$?apr1\$\$?[./A-Za-z0-9$]{20,}|\$\$?1\$\$?[./A-Za-z0-9]{1,16}\$\$?[./A-Za-z0-9]{22}(?![./A-Za-z0-9])|\$\$?argon2(?:id|i|d)\$\$?(?:v=\d+\$\$?)?m=\d+,t=\d+,p=\d+\$\$?[A-Za-z0-9+/=]+\$\$?[A-Za-z0-9+/=]+|\$\$?y\$\$?[./A-Za-z0-9]+\$\$?[./A-Za-z0-9]{1,86}\$\$?[./A-Za-z0-9]{43,86}|\$\$?[56]\$\$?(?:rounds=\d+\$\$?)?[./A-Za-z0-9]{1,16}\$\$?[./A-Za-z0-9]{43,86})/g,
+    description: 'Matches bcrypt, Apache apr1, MD5-crypt, Argon2, yescrypt, and SHA-256/SHA-512 crypt hashes (including Traefik $$ escaping).',
     falsePositives: []
   }
 ].sort((a, b) => a.priority - b.priority));
 
 export const NETWORK_IDENTITY_RULES = Object.freeze({
-  // Bounded RFC 3986 scheme length ({0,24}) prevents O(n^2) ReDoS on long alphanumeric/Base64 strings
-  urlCredTest: /\b[a-z][a-z0-9+.-]{0,24}:\/\/[^\/\s:@]*:[^\/\s@]+@/i,
-  urlCred: /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^\/\s:@]*):([^\/\s@]+)@/gi,
-  urlWithQuery: /\b[a-z][a-z0-9+.-]{0,24}:\/\/(?:<REDACTED[^>]*>|\[REDACTED[^\]]*\]|[^\s"'<>])+?\?(?:<REDACTED[^>]*>|\[REDACTED[^\]]*\]|[^\s"'<>)\]},])+/gi,
+  // Bounded RFC 3986 scheme length ({0,24}) & strict authority delimiters prevent ReDoS and cross-field corruption
+  urlCredTest: /\b[a-z][a-z0-9+.-]{0,24}:\/\/[^\/\s:?#@"'<>[\]{},;]*:[^\/\s?#@"'<>[\]{},;]+@/i,
+  urlCred: /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^\/\s:?#@"'<>[\]{},;]*):([^\/\s?#@"'<>[\]{},;]+)@/gi,
+  urlWithQuery: /\b[a-z][a-z0-9+.-]{0,24}:\/\/(?:<REDACTED[^>]*>|\[REDACTED[^\]]*\]|[^\s"'<>])+?\?(?:<REDACTED[^>]*>|\[REDACTED[^\]]*\]|[^\s"'<>)\];}])+/gi,
+  relativeUrlWithQuery: /(^|[\s"'=(,])(\/[A-Za-z0-9_./-]*\?(?:<REDACTED[^>]*>|\[REDACTED[^\]]*\]|[^\s"'<>)\];}])+)/g,
   // Bounded local-part (RFC 5321 max 64 chars) & explicit dot-separated labels prevent O(n^2) ReDoS
   email: /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}\b/g,
   ipv4: /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g,

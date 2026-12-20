@@ -116,9 +116,9 @@
                 <span data-i18n="diffOnlyChanged">Changed only</span>
               </label>
               <div class="segmented" role="tablist" aria-label="Output view mode">
-                <button type="button" id="btnViewPlain" class="active" role="tab" aria-selected="true" data-i18n="viewPlain">Plain</button>
-                <button type="button" id="btnViewHighlight" role="tab" aria-selected="false" data-i18n="viewHighlight">Highlight</button>
-                <button type="button" id="btnViewDiff" role="tab" aria-selected="false" data-i18n="viewDiff">Diff</button>
+                <button type="button" id="btnViewPlain" class="active" role="tab" aria-selected="true" aria-controls="outputArea" data-i18n="viewPlain">Plain</button>
+                <button type="button" id="btnViewHighlight" role="tab" aria-selected="false" aria-controls="highlightView" data-i18n="viewHighlight">Highlight</button>
+                <button type="button" id="btnViewDiff" role="tab" aria-selected="false" aria-controls="diffView" data-i18n="viewDiff">Diff</button>
               </div>
               <span id="outStats">Not processed</span>
             </div>

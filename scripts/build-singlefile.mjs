@@ -9,10 +9,10 @@ const repoRoot = path.resolve(__dirname, '..');
 
 export function buildSingleFile() {
   const htmlTemplate = fs.readFileSync(path.join(repoRoot, 'src/ui/index.html'), 'utf8');
-  const css = fs.readFileSync(path.join(repoRoot, 'src/ui/styles.css'), 'utf8');
+  const css = fs.readFileSync(path.join(repoRoot, 'src/ui/styles.css'), 'utf8').replace(/<\/style/gi, '<\\/style');
   const js = bundleEntry('src/ui/app.js').replace(/<\/script/gi, '<\\/script');
 
-  const offlineCsp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\';">';
+  const offlineCsp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; object-src \'none\'; base-uri \'none\'; form-action \'none\';">';
 
   // Use callback replacements so JS/CSS containing $$, $', or $& are never corrupted by String.replace
   const finalHtml = htmlTemplate

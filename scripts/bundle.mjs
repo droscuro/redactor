@@ -101,8 +101,11 @@ function transformModule(code, absPath, resolveImport) {
     transformed = `${transformed.trimEnd()}\n\n${tail}\n`;
   }
 
-  // Guardrail: fail loudly if any unsupported top-level import/export syntax remains
-  const strayMatch = transformed.match(/^(?:import|export)\s+[^\n]+/m);
+  // Guardrail: fail loudly if any unsupported top-level ESM import/export declaration syntax remains
+  const withoutBlockComments = transformed.replace(/\/\*[\s\S]*?\*\//g, '');
+  const strayMatch = withoutBlockComments.match(
+    /^(?:import\s+(?:[\w*{]|['"])|export\s+(?:default\b|const\b|let\b|var\b|function\b|async\s+function\b|class\b|\*|\{))[^\n]*/m
+  );
   if (strayMatch) {
     throw new Error(`Unsupported ESM syntax in ${toModuleId(absPath)}: ${strayMatch[0]}`);
   }
