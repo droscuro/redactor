@@ -1,4 +1,5 @@
 import {
+  PLACEHOLDER_RULES,
   SENSITIVE_KEY_RULES,
   HEADER_RULES,
   NETWORK_IDENTITY_RULES
@@ -68,6 +69,14 @@ export function redactKeyValue(key, rawValue, location, opts, ctx) {
   if (opts.keys && isSensitiveKeyName(key)) {
     if (shouldSkipSecretValue(trimmed, opts)) {
       return redactInlineText(rawValue, location, opts, ctx);
+    }
+    // Selective Docker Compose / shell interpolation fallback: ${POSTGRES_PASSWORD:-<REDACTED>}
+    const envDef = trimmed.match(PLACEHOLDER_RULES.envDefaultInterpolation);
+    if (envDef) {
+      const leadWs = rawValue.match(/^\s*/)[0];
+      const trailWs = rawValue.match(/\s*$/)[0];
+      const redactedFallback = redactKeyValue(key, envDef[2], location, opts, ctx);
+      return `${leadWs}${envDef[1]}${redactedFallback}${envDef[3]}${trailWs}`;
     }
     // Keys ending in _API (e.g. GROCY_API=https://...) holding an endpoint URL/path rather than a token
     if (SENSITIVE_KEY_RULES.apiSuffix.test(key.trim()) && /^(?:https?:\/\/|wss?:\/\/|\/)/i.test(trimmed)) {

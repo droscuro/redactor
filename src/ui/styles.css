@@ -453,6 +453,8 @@ textarea:focus {
   padding: 0 12px 0 0;
   white-space: pre-wrap;
   word-break: break-word;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 20px;
 }
 
 .code-line:hover {
@@ -520,6 +522,11 @@ mark.hl-suspicious {
 
 mark.hl-suspicious:hover {
   filter: brightness(1.1);
+}
+
+mark.hl-suspicious:focus-visible {
+  outline: 2px solid var(--warn);
+  outline-offset: 1px;
 }
 
 .status-bar {

@@ -25,7 +25,7 @@ export function processEnvText(text, opts, ctx) {
       const cPrefixMatch = line.match(/^(\s*(?:#+|;+)\s*)(.*)$/);
       if (cPrefixMatch) {
         const [, cPrefix, cBody] = cPrefixMatch;
-        const cEnv = cBody.match(/^((?:export\s+)?)([A-Za-z_][A-Za-z0-9_.-]*)(\s*=\s*)(.*)$/);
+        const cEnv = cBody.match(/^((?:export\s+)?)([A-Za-z_][A-Za-z0-9_./-]*)(\s*=\s*)(.*)$/);
         if (cEnv) {
           const [, expPref, k, eqSep, rest] = cEnv;
           const { valPart, trailingComment } = splitValueAndComment(rest);
@@ -39,7 +39,7 @@ export function processEnvText(text, opts, ctx) {
       continue;
     }
 
-    const envMatch = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_.-]*)(\s*=\s*)(.*)$/);
+    const envMatch = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_./-]*)(\s*=\s*)(.*)$/);
     if (envMatch) {
       const [, prefix, key, eqSep, rest] = envMatch;
       const { valPart, trailingComment } = splitValueAndComment(rest);

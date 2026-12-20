@@ -347,4 +347,181 @@ describe('Format Detection & Parser Edge Cases', () => {
     const elapsedMs = performance.now() - t0;
     assert.ok(elapsedMs < 500, `Expected linear-time execution (<500ms), took ${elapsedMs.toFixed(1)}ms`);
   });
+
+  it('redacts Base64URL tokens ending with hyphen (-) completely without leaking or leaving dangling hyphens', () => {
+    const googleKey = 'AIza' + 'A'.repeat(34) + '-';
+    const telegramTok = '123456789:' + 'B'.repeat(34) + '-';
+    const openaiTok = ['sk', 'proj', 'C'.repeat(24) + '-'].join('-');
+    const gitlabTok = ['glpat', 'D'.repeat(22) + '-'].join('-');
+    const jwtTok = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5-';
+
+    const input = [
+      `NOTE_GOOGLE="${googleKey}"`,
+      `NOTE_TG=${telegramTok}`,
+      `NOTE_OAI=${openaiTok}`,
+      `NOTE_GL=${gitlabTok}`,
+      `NOTE_JWT=${jwtTok}`
+    ].join('\n');
+
+    const res = redactContent(input);
+    assert.ok(!res.output.includes(googleKey));
+    assert.ok(!res.output.includes(telegramTok));
+    assert.ok(!res.output.includes('<REDACTED>-'));
+    assert.ok(!res.output.includes('<REDACTED_JWT>-'));
+    assert.equal(redactContent(res.output).output, res.output);
+  });
+
+  it('redacts sensitive URL query parameters after comma-separated params, relative URLs, and respects authority boundaries', () => {
+    const input = [
+      'FETCH_URL=https://api.example.com/v1/items?fields=id,name&api_key=QueryAfterCommaSecret99',
+      'CALLBACK_PATH=/oauth/callback?scope=read,write&client_secret=RelCallbackSecret88',
+      'REDIRECT=http://localhost:8080?next=mailto:admin@example.com',
+      'LOG_LINE=upstream=http://10.0.0.5:8080,contact=admin@example.com'
+    ].join('\n');
+
+    const res = redactContent(input);
+    assert.ok(!res.output.includes('QueryAfterCommaSecret99'));
+    assert.ok(!res.output.includes('RelCallbackSecret88'));
+    assert.ok(res.output.includes('FETCH_URL=https://api.example.com/v1/items?fields=id,name&api_key=<REDACTED>'));
+    assert.ok(res.output.includes('CALLBACK_PATH=/oauth/callback?scope=read,write&client_secret=<REDACTED>'));
+    assert.ok(res.output.includes('REDIRECT=http://localhost:8080?next=mailto:admin@example.com'));
+    assert.ok(res.output.includes('LOG_LINE=upstream=http://10.0.0.5:8080,contact=admin@example.com'));
+  });
+
+  it('selectively redacts hardcoded Docker Compose ${VAR:-fallback} defaults while preserving variable syntax and safe defaults', () => {
+    const yaml = [
+      'services:',
+      '  db:',
+      '    environment:',
+      '      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-HardcodedFallback2026!}',
+      '      - DB_URL=postgres://admin:HardcodedFallback2026!@db:5432/app',
+      '      - EMPTY_DEFAULT=${JWT_SECRET:-}',
+      '      - SAFE_DEFAULT=${API_TOKEN:-changeme}',
+      '      - PURE_REF=${EXTERNAL_SECRET}'
+    ].join('\n');
+
+    const corr = redactContent(yaml, { correlated: true });
+    assert.ok(!corr.output.includes('HardcodedFallback2026!'));
+    assert.ok(corr.output.includes('POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-<REDACTED_1>}'));
+    assert.ok(corr.output.includes('DB_URL=postgres://admin:<REDACTED_1>@db:5432/app'));
+    assert.ok(corr.output.includes('EMPTY_DEFAULT=${JWT_SECRET:-}'));
+    assert.ok(corr.output.includes('SAFE_DEFAULT=${API_TOKEN:-changeme}'));
+    assert.ok(corr.output.includes('PURE_REF=${EXTERNAL_SECRET}'));
+
+    // Strict idempotency check
+    const corr2 = redactContent(corr.output, { correlated: true });
+    assert.equal(corr2.output, corr.output);
+    assert.equal(corr2.audit.length, 0);
+  });
+
+  it('handles YAML compact sequence block scalars (- password: |), wrapped next-line scalars, root flow, and slash list keys', () => {
+    const yaml = [
+      'users:',
+      '  - password: |',
+      '      AliceMultiLineSecret123',
+      '    role: admin',
+      '    username: alice',
+      'environment:',
+      '  POSTGRES_PASSWORD:',
+      '    "WrappedLineSecret2026!"',
+      'secrets:',
+      '  db_password:',
+      '    file: ./db_password.txt',
+      'labels:',
+      '  - "app.kubernetes.io/api-key=k8sArrayLabelSecret77"',
+      'note: \'Admin\'\'s key is sk-proj-AbCdEf1234567890GhIjKlMnOpQrStUvWxYz\''
+    ].join('\n');
+
+    const res = redactContent(yaml);
+    assert.ok(!res.output.includes('AliceMultiLineSecret123'));
+    assert.ok(res.output.includes('    role: admin'));
+    assert.ok(res.output.includes('    username: alice'));
+    assert.ok(!res.output.includes('WrappedLineSecret2026!'));
+    assert.ok(res.output.includes('file: ./db_password.txt'));
+    assert.ok(!res.output.includes('k8sArrayLabelSecret77'));
+    assert.ok(res.output.includes('- "app.kubernetes.io/api-key=<REDACTED>"'));
+    assert.ok(res.output.includes("note: 'Admin''s key is <REDACTED>'"));
+
+    const rootFlow = '{ DB_PASS: "topFlowSecret1", PORT: 5432 }';
+    const malformedJson = '{"password":"compactBrokenJsonSecret2","port":8080,}';
+    assert.ok(redactContent(rootFlow).output.includes('DB_PASS: "<REDACTED>"'));
+    assert.ok(redactContent(malformedJson).output.includes('"password":"<REDACTED>"'));
+  });
+
+  it('handles XML attribute order priority, protected parent subtrees, and XML-aware fallback on unescaped & or truncated XML', () => {
+    const xml1 = '<config><item name="smtp_pass" id="item_1">SmtpOrderSecret99</item></config>';
+    const res1 = redactContent(xml1, {}, xmlDeps);
+    assert.ok(!res1.output.includes('SmtpOrderSecret99'));
+    assert.ok(res1.output.includes('[REDACTED]'));
+
+    const xml2 = '<config><provider id="auth_provider"><label>keep_label</label><client_secret>SubtreeOAuthSecret88</client_secret></provider></config>';
+    const res2 = redactContent(xml2, { protectedFields: ['auth_provider'] }, xmlDeps);
+    assert.ok(!res2.output.includes('SubtreeOAuthSecret88'));
+    assert.ok(res2.output.includes('<client_secret>[REDACTED]</client_secret>'));
+
+    // Unescaped '&' in XML URL triggers parsererror in real browsers and NodeDOMParser, routing through XML-aware fallback
+    const brokenXml = [
+      '<OPNsense>',
+      '  <password>RouterAdminPass2026!</password>',
+      '  <prv><![CDATA[MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKg=]]></prv>',
+      '  <item name="smtp_pass" id="1">FallbackSmtpSecret!</item>',
+      '  <url>https://example.com/hook?a=1&token=UnescapedAmpToken77</url>',
+      '</OPNsense>'
+    ].join('\n');
+    const res3 = redactContent(brokenXml, {}, xmlDeps);
+    assert.equal(res3.formatCode, 'xml-fallback');
+    assert.ok(!res3.output.includes('RouterAdminPass2026!'));
+    assert.ok(!res3.output.includes('MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKg='));
+    assert.ok(!res3.output.includes('FallbackSmtpSecret!'));
+    assert.ok(!res3.output.includes('UnescapedAmpToken77'));
+    assert.ok(res3.output.includes('<OPNsense>'));
+    assert.equal(redactContent(res3.output, {}, xmlDeps).output, res3.output);
+  });
+
+  it('redacts HTTP x-www-form-urlencoded bodies, inline curl headers/basic-auth, spaced escaped JSON, and yescrypt/MD5-crypt hashes', () => {
+    const httpForm = [
+      'POST /oauth/token HTTP/1.1',
+      'Host: auth.example.com',
+      'X-Custom-Mystery: Xq9Lm2Kp8Vw4Zr7Tn1Yb5Hc3Jf6Ds0Qa',
+      'Content-Type: application/x-www-form-urlencoded',
+      '',
+      'grant_type=client_credentials&client_id=homelab-ui&client_secret=OAuthFormSecret999&password=UserFormPass888'
+    ].join('\n');
+
+    const httpRes = redactContent(httpForm);
+    assert.ok(!httpRes.output.includes('OAuthFormSecret999'));
+    assert.ok(!httpRes.output.includes('UserFormPass888'));
+    assert.ok(httpRes.output.includes('grant_type=client_credentials&client_id=homelab-ui&client_secret=<REDACTED>&password=<REDACTED>'));
+    assert.ok(httpRes.suspicious.some((s) => s.rawValue === 'Xq9Lm2Kp8Vw4Zr7Tn1Yb5Hc3Jf6Ds0Qa'));
+
+    const cliAndEnv = [
+      'CMD="--api-key \\"EscapedCliSecret123\\" --token --port=8080"',
+      'CURL_CMD=curl -sSL -u admin:CurlBasicPass123 -H "X-API-Key: CurlHeaderKey456" -H \'Cookie: sid=CurlCookie789; Path=/\' https://api.example.com',
+      'DOCKER_SAFE=docker run -u postgres:postgres postgres:16',
+      'SPACED_JSON="{ \\"api_key\\": \\"SpacedEscapedJsonSecret77\\", \\"port\\": 8080 }"',
+      'YESCRYPT_SHADOW=root:$y$j9T$F5Jx5f5A1234567890abcd$0123456789abcdefghijklmnopqrstuvwxyzABCDEFG:19700:0:99999:7:::',
+      'MD5_SHADOW=admin:$1$deadbeef$0123456789abcdefABCDEF',
+      'SNMP_OID=1.3.6.1.4.1.8072'
+    ].join('\n');
+
+    const envRes = redactContent(cliAndEnv, { publicIps: true });
+    assert.ok(!envRes.output.includes('EscapedCliSecret123'));
+    assert.ok(envRes.output.includes('--token --port=8080'));
+    assert.ok(!envRes.output.includes('CurlBasicPass123'));
+    assert.ok(!envRes.output.includes('CurlHeaderKey456'));
+    assert.ok(!envRes.output.includes('CurlCookie789'));
+    assert.ok(envRes.output.includes('docker run -u postgres:postgres postgres:16'));
+    assert.ok(!envRes.output.includes('SpacedEscapedJsonSecret77'));
+    assert.ok(!envRes.output.includes('0123456789abcdefghijklmnopqrstuvwxyzABCDEFG'));
+    assert.ok(!envRes.output.includes('0123456789abcdefABCDEF'));
+    assert.ok(envRes.output.includes('SNMP_OID=1.3.6.1.4.1.8072'));
+
+    // Verify no spurious second-pass entropy alert on strings containing <REDACTED_CUSTOM>
+    const customRule = 'RULE=Host(`dashboard.myhomelab.net`)';
+    const customOpts = { allCustomTerms: [{ value: 'myhomelab.net', sessionOnly: false }] };
+    const p1 = redactContent(customRule, customOpts);
+    const p2 = redactContent(p1.output, customOpts);
+    assert.equal(p2.output, p1.output);
+    assert.equal(p2.suspicious.length, 0);
+  });
 });

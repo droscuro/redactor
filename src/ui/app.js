@@ -41,6 +41,18 @@ function initApp() {
   let lastSuggestedExt = '.txt';
   let loadedFileBaseName = 'redacted';
   let pendingFileToLoad = null;
+  let lastModalTrigger = null;
+  let renderedHighlightRef = null;
+  let renderedDiffKey = '';
+  let cachedDiffResultRef = null;
+  let cachedDiffRows = null;
+
+  function invalidateInspectorCache() {
+    renderedHighlightRef = null;
+    renderedDiffKey = '';
+    cachedDiffResultRef = null;
+    cachedDiffRows = null;
+  }
 
   function msg() {
     return getMessages(currentLang);
@@ -140,6 +152,7 @@ function initApp() {
 
   function applyLanguage() {
     const m = msg();
+    invalidateInspectorCache();
     document.documentElement.lang = currentLang;
     document.title = m.pageTitle;
 
@@ -225,12 +238,13 @@ function initApp() {
       tbody.appendChild(tr);
       return;
     }
-    for (const r of rows) tbody.appendChild(r);
+    const frag = document.createDocumentFragment();
+    for (const r of rows) frag.appendChild(r);
+    tbody.appendChild(frag);
   }
 
-  function appendHighlightedTokens(container, text, suspRe) {
+  function appendHighlightedTokens(container, text, suspRe, suspiciousTip) {
     const tokens = tokenizeHighlightLine(text, suspRe);
-    const m = msg();
     for (const tok of tokens) {
       if (tok.type === 'redacted') {
         const mark = document.createElement('mark');
@@ -240,12 +254,10 @@ function initApp() {
       } else if (tok.type === 'suspicious') {
         const mark = document.createElement('mark');
         mark.className = 'hl-suspicious';
+        mark.tabIndex = 0;
+        mark.setAttribute('role', 'button');
         mark.textContent = tok.value;
-        mark.title = m.hlSuspiciousTip;
-        mark.addEventListener('click', () => {
-          sessionHiddenTerms.add(tok.value);
-          runRedaction();
-        });
+        mark.title = suspiciousTip;
         container.appendChild(mark);
       } else {
         container.appendChild(document.createTextNode(tok.value));
@@ -253,7 +265,27 @@ function initApp() {
     }
   }
 
+  function handleInspectorSuspiciousActivate(e) {
+    const target = e.target && typeof e.target.closest === 'function'
+      ? e.target.closest('mark.hl-suspicious')
+      : null;
+    if (!target || !target.textContent) return;
+    if (e.type === 'keydown') {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+    }
+    sessionHiddenTerms.add(target.textContent);
+    runRedaction();
+  }
+
+  highlightView.addEventListener('click', handleInspectorSuspiciousActivate);
+  highlightView.addEventListener('keydown', handleInspectorSuspiciousActivate);
+  diffView.addEventListener('click', handleInspectorSuspiciousActivate);
+  diffView.addEventListener('keydown', handleInspectorSuspiciousActivate);
+
   function renderHighlightInspector(res) {
+    if (res && renderedHighlightRef === res) return;
+    renderedHighlightRef = res;
     highlightView.textContent = '';
     const m = msg();
     if (!res || !res.output) {
@@ -265,6 +297,7 @@ function initApp() {
     }
 
     const suspRe = compileSuspiciousRegex(res.suspicious.map((s) => s.rawValue));
+    const suspiciousTip = m.hlSuspiciousTip;
     const lines = res.output.split(/\r?\n/);
     const frag = document.createDocumentFragment();
 
@@ -278,7 +311,7 @@ function initApp() {
 
       const content = document.createElement('span');
       content.className = 'line-content';
-      appendHighlightedTokens(content, lines[i], suspRe);
+      appendHighlightedTokens(content, lines[i], suspRe, suspiciousTip);
 
       row.append(num, content);
       frag.appendChild(row);
@@ -288,9 +321,14 @@ function initApp() {
   }
 
   function renderDiffInspector(res) {
+    const onlyChanged = el('optDiffOnlyChanged').checked;
+    const nextDiffKey = res ? `${onlyChanged ? '1' : '0'}` : '';
+    if (res && cachedDiffResultRef === res && renderedDiffKey === nextDiffKey) return;
+
     diffView.textContent = '';
     const m = msg();
     if (!res || !res.output) {
+      renderedDiffKey = '';
       const empty = document.createElement('div');
       empty.className = 'inspector-empty';
       empty.textContent = m.diffEmpty;
@@ -298,9 +336,12 @@ function initApp() {
       return;
     }
 
-    const onlyChanged = el('optDiffOnlyChanged').checked;
-    const diffRows = computeLineDiff(lastInput, res.output);
-    const visibleRows = onlyChanged ? diffRows.filter((r) => r.type !== 'same') : diffRows;
+    if (cachedDiffResultRef !== res || !cachedDiffRows) {
+      cachedDiffRows = computeLineDiff(lastInput, res.output);
+      cachedDiffResultRef = res;
+    }
+    renderedDiffKey = nextDiffKey;
+    const visibleRows = onlyChanged ? cachedDiffRows.filter((r) => r.type !== 'same') : cachedDiffRows;
 
     if (visibleRows.length === 0) {
       const empty = document.createElement('div');
@@ -311,6 +352,7 @@ function initApp() {
     }
 
     const suspRe = compileSuspiciousRegex(res.suspicious.map((s) => s.rawValue));
+    const suspiciousTip = m.hlSuspiciousTip;
     const frag = document.createDocumentFragment();
 
     for (const item of visibleRows) {
@@ -328,7 +370,7 @@ function initApp() {
       const content = document.createElement('span');
       content.className = 'line-content';
       if (item.type === 'added' || item.type === 'same') {
-        appendHighlightedTokens(content, item.text, suspRe);
+        appendHighlightedTokens(content, item.text, suspRe, suspiciousTip);
       } else {
         content.textContent = item.text;
       }
@@ -430,6 +472,7 @@ function initApp() {
 
   function runRedaction() {
     savePreferences();
+    invalidateInspectorCache();
     const opts = getOptions();
     lastInput = inputArea.value;
     const res = redactContent(lastInput, opts);
@@ -456,7 +499,7 @@ function initApp() {
     reader.readAsText(file, 'utf-8');
   }
 
-  function inspectAndLoadFile(file) {
+  function inspectAndLoadFile(file, triggerEl = null) {
     if (!file) return;
     const m = msg();
     const warnings = [];
@@ -467,11 +510,24 @@ function initApp() {
     const probeReader = new FileReader();
     probeReader.onload = () => {
       const buf = new Uint8Array(probeReader.result || new ArrayBuffer(0));
+      const isUtf16Bom = buf.length >= 2 && (
+        (buf[0] === 0xff && buf[1] === 0xfe) ||
+        (buf[0] === 0xfe && buf[1] === 0xff)
+      );
       let hasNull = false;
-      for (let i = 0; i < buf.length; i++) {
-        if (buf[i] === 0) {
-          hasNull = true;
-          break;
+      if (isUtf16Bom) {
+        for (let i = 2; i + 1 < buf.length; i += 2) {
+          if (buf[i] === 0 && buf[i + 1] === 0) {
+            hasNull = true;
+            break;
+          }
+        }
+      } else {
+        for (let i = 0; i < buf.length; i++) {
+          if (buf[i] === 0) {
+            hasNull = true;
+            break;
+          }
         }
       }
       if (hasNull) {
@@ -479,6 +535,7 @@ function initApp() {
       }
       if (warnings.length > 0) {
         pendingFileToLoad = file;
+        lastModalTrigger = triggerEl;
         el('modalFileName').textContent = file.name;
         const ul = el('modalWarnings');
         ul.textContent = '';
@@ -650,7 +707,12 @@ function initApp() {
     if (currentView === 'diff') renderDiffInspector(lastResult);
   });
 
-  inputArea.addEventListener('input', updateLineCount);
+  inputArea.addEventListener('input', () => {
+    updateLineCount();
+    if (lastResult && inputArea.value !== lastInput) {
+      el('statusMsg').textContent = msg().statusModified;
+    }
+  });
   inputArea.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
@@ -693,6 +755,7 @@ function initApp() {
     outputArea.value = '';
     lastInput = '';
     lastResult = null;
+    invalidateInspectorCache();
     loadedFileBaseName = 'redacted';
     el('inFileLabel').textContent = '';
     sessionHiddenTerms.clear();
@@ -722,7 +785,7 @@ function initApp() {
   el('btnUpload').addEventListener('click', () => el('fileInput').click());
   el('fileInput').addEventListener('change', (e) => {
     const f = e.target.files && e.target.files[0];
-    if (f) inspectAndLoadFile(f);
+    if (f) inspectAndLoadFile(f, el('btnUpload'));
     e.target.value = '';
   });
 
@@ -733,20 +796,26 @@ function initApp() {
       dropTarget.classList.add('drag-over');
     });
   }
-  for (const evName of ['dragleave', 'drop']) {
-    dropTarget.addEventListener(evName, (e) => {
-      e.preventDefault();
-      dropTarget.classList.remove('drag-over');
-    });
-  }
+  dropTarget.addEventListener('dragleave', (e) => {
+    e.preventDefault();
+    if (e.relatedTarget && dropTarget.contains(e.relatedTarget)) return;
+    dropTarget.classList.remove('drag-over');
+  });
   dropTarget.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropTarget.classList.remove('drag-over');
     const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (f) inspectAndLoadFile(f);
+    if (f) inspectAndLoadFile(f, inputArea);
   });
 
   function closeFileModal() {
+    const restoreEl = lastModalTrigger;
     pendingFileToLoad = null;
+    lastModalTrigger = null;
     el('fileModal').classList.add('hidden');
+    if (restoreEl && typeof restoreEl.focus === 'function') {
+      restoreEl.focus();
+    }
   }
 
   el('modalCancel').addEventListener('click', closeFileModal);

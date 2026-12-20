@@ -1,5 +1,10 @@
 import { CLI_FLAG_RULES } from '../rules/registry.js';
-import { isProtectedKey, shouldSkipSecretValue, makePlaceholder } from '../rules/helpers.js';
+import {
+  isProtectedKey,
+  shouldSkipSecretValue,
+  makePlaceholder,
+  checkSuspiciousEntropy
+} from '../rules/helpers.js';
 import { redactInlineText } from '../engine/inline.js';
 import { redactKeyValue } from '../engine/keyValue.js';
 
@@ -38,13 +43,17 @@ export function processJsonNode(node, path, opts, ctx) {
           return item;
         }
         const eqIdx = item.indexOf('=');
-        if (eqIdx > 0 && /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(item.slice(0, eqIdx))) {
+        if (eqIdx > 0 && /^[A-Za-z_][A-Za-z0-9_./-]*$/.test(item.slice(0, eqIdx))) {
           const k = item.slice(0, eqIdx);
           const v = item.slice(eqIdx + 1);
           const newVal = redactKeyValue(k, v, `${path}.${k}`, opts, ctx);
           return `${k}=${newVal}`;
         }
-        return redactInlineText(item, itemPath, opts, ctx);
+        const afterInline = redactInlineText(item, itemPath, opts, ctx);
+        if (afterInline === item && !trimmedItem.startsWith('-')) {
+          checkSuspiciousEntropy(trimmedItem, itemPath, opts, ctx);
+        }
+        return afterInline;
       }
       pendingCliFlag = null;
       return processJsonNode(item, itemPath, opts, ctx);

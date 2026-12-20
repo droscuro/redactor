@@ -3,6 +3,10 @@
  * Production browser builds always use native window.DOMParser and window.XMLSerializer.
  */
 
+function hasInvalidXmlAmpersand(str) {
+  return /&(?!#\d+;|#x[0-9a-fA-F]+;|(?:amp|lt|gt|quot|apos);)/.test(str);
+}
+
 function decodeEntities(str) {
   return str.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (m, ent) => {
     if (ent === 'amp') return '&';
@@ -71,6 +75,7 @@ function parseAttributes(attrStr) {
     while (i < len && attrStr[i] !== quote) i++;
     if (i >= len) return null;
     const rawVal = attrStr.slice(valStart, i);
+    if (hasInvalidXmlAmpersand(rawVal)) return null;
     i++;
 
     attrs.push({ name, value: decodeEntities(rawVal) });
@@ -210,6 +215,9 @@ export class NodeDOMParser {
           if (rawText.trim()) return makeErrorDocument('Text content outside root element.');
           parent.childNodes.push({ nodeType: 3, nodeName: '#text', nodeValue: rawText });
         } else {
+          if (hasInvalidXmlAmpersand(rawText)) {
+            return makeErrorDocument('Unescaped & in XML text node.');
+          }
           parent.childNodes.push({ nodeType: 3, nodeName: '#text', nodeValue: decodeEntities(rawText) });
         }
         i = nextLt;

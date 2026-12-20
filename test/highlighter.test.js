@@ -68,4 +68,25 @@ describe('Visual Highlight Tokenizer & Diff Engine', () => {
     assert.equal(diff.length, 2);
     assert.ok(diff.every((r) => r.type === 'same'));
   });
+
+  it('computes exact minimal Myers diff on multi-thousand-line files with collapsed PEM blocks without false shifted diffs', () => {
+    const beforeLines = ['services:', '  top:', '    password: secretTop', '    tls: |', '      -----BEGIN RSA PRIVATE KEY-----'];
+    for (let i = 0; i < 25; i++) beforeLines.push(`      MIIEowIBAAKCAQEA0Z3VS5JJcds3xfnLine${i}==`);
+    beforeLines.push('      -----END RSA PRIVATE KEY-----');
+    for (let i = 0; i < 2000; i++) beforeLines.push(`  cfg_${i}: val_${i}`);
+    beforeLines.push('  bottom:', '    api_key: secretBottom');
+
+    const afterLines = ['services:', '  top:', '    password: <REDACTED>', '    tls: |', '      <REDACTED_PRIVATE_KEY>'];
+    for (let i = 0; i < 2000; i++) afterLines.push(`  cfg_${i}: val_${i}`);
+    afterLines.push('  bottom:', '    api_key: <REDACTED>');
+
+    const t0 = performance.now();
+    const diff = computeLineDiff(beforeLines.join('\n'), afterLines.join('\n'));
+    const elapsedMs = performance.now() - t0;
+
+    const changed = diff.filter((r) => r.type !== 'same');
+    // 1 removed + 1 added (top) + 27 removed + 1 added (PEM) + 1 removed + 1 added (bottom) = 32 changed rows
+    assert.equal(changed.length, 32);
+    assert.ok(elapsedMs < 100, `Expected fast Myers diff (<100ms), took ${elapsedMs.toFixed(2)}ms`);
+  });
 });

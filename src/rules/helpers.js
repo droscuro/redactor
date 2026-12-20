@@ -95,7 +95,9 @@ export function isGlobalUnicastIPv6(candidate) {
   return firstHextet >= 0x2000 && firstHextet <= 0x3fff;
 }
 
-export function shannonEntropy(str) {
+const ASCII_FREQ = new Uint16Array(128);
+
+function unicodeShannonEntropy(str) {
   const freq = Object.create(null);
   for (let i = 0; i < str.length; i++) {
     freq[str[i]] = (freq[str[i]] || 0) + 1;
@@ -105,6 +107,30 @@ export function shannonEntropy(str) {
   for (const k in freq) {
     const p = freq[k] / len;
     e -= p * Math.log2(p);
+  }
+  return e;
+}
+
+export function shannonEntropy(str) {
+  const len = str.length;
+  if (len === 0) return 0;
+  for (let i = 0; i < len; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 128) {
+      for (let k = 0; k < i; k++) ASCII_FREQ[str.charCodeAt(k)] = 0;
+      return unicodeShannonEntropy(str);
+    }
+    ASCII_FREQ[code]++;
+  }
+  let e = 0;
+  for (let i = 0; i < len; i++) {
+    const code = str.charCodeAt(i);
+    const count = ASCII_FREQ[code];
+    if (count > 0) {
+      ASCII_FREQ[code] = 0;
+      const p = count / len;
+      e -= p * Math.log2(p);
+    }
   }
   return e;
 }
@@ -143,6 +169,8 @@ export function shouldSkipSecretValue(val, opts) {
   if (!trimmed) return true;
   if (PLACEHOLDER_RULES.alreadyRedacted.test(trimmed)) return true;
   if (PLACEHOLDER_RULES.envRef.test(trimmed)) return true;
+  const envDef = trimmed.match(PLACEHOLDER_RULES.envDefaultInterpolation);
+  if (envDef) return shouldSkipSecretValue(envDef[2], opts);
   if (PLACEHOLDER_RULES.safeLiterals.test(trimmed)) return true;
   if (isIgnoredLiteral(trimmed, opts)) return true;
   return false;
@@ -190,18 +218,14 @@ export function compileCustomTerms(allCustomTerms) {
  */
 export function applyCustomTermsSafe(text, location, opts, ctx) {
   const compiled = opts.compiledCustomTerms;
-  if (!compiled || !compiled.regex) return text;
+  if (!compiled || !compiled.regex || !text) return text;
 
-  const parts = text.split(PLACEHOLDER_RULES.tokenSplit);
-  let changed = false;
+  compiled.regex.lastIndex = 0;
+  if (!compiled.regex.test(text)) return text;
 
-  for (let i = 0; i < parts.length; i++) {
-    const segment = parts[i];
-    if (!segment || PLACEHOLDER_RULES.alreadyRedacted.test(segment)) continue;
-
+  const replaceSegment = (segment) => {
     compiled.regex.lastIndex = 0;
-    const replaced = segment.replace(compiled.regex, (match) => {
-      changed = true;
+    return segment.replace(compiled.regex, (match) => {
       const lower = match.toLowerCase();
       const termObj = compiled.termMap.get(lower);
       const isSession = Boolean(termObj && termObj.sessionOnly);
@@ -213,17 +237,38 @@ export function applyCustomTermsSafe(text, location, opts, ctx) {
       });
       return ph;
     });
-    parts[i] = replaced;
+  };
+
+  if (!text.includes('REDACTED')) {
+    return replaceSegment(text);
+  }
+
+  const parts = text.split(PLACEHOLDER_RULES.tokenSplit);
+  let changed = false;
+
+  for (let i = 0; i < parts.length; i++) {
+    const segment = parts[i];
+    if (!segment || PLACEHOLDER_RULES.alreadyRedacted.test(segment)) continue;
+    const replaced = replaceSegment(segment);
+    if (replaced !== segment) {
+      changed = true;
+      parts[i] = replaced;
+    }
   }
 
   return changed ? parts.join('') : text;
 }
 
 export function checkSuspiciousEntropy(val, location, opts, ctx) {
-  const trimmed = typeof val === 'string' ? val.trim() : '';
+  const rawTrimmed = typeof val === 'string' ? val.trim() : '';
+  if (!rawTrimmed) return;
+  const envDef = rawTrimmed.match(PLACEHOLDER_RULES.envDefaultInterpolation);
+  const trimmed = envDef ? envDef[2].trim() : rawTrimmed;
+
   if (trimmed.length < ENTROPY_RULES.minLength || trimmed.length > ENTROPY_RULES.maxLength) return;
   if (/\s/.test(trimmed)) return;
   if (PLACEHOLDER_RULES.alreadyRedacted.test(trimmed) || PLACEHOLDER_RULES.envRef.test(trimmed)) return;
+  if (PLACEHOLDER_RULES.containsPlaceholder.test(trimmed)) return;
   if (isIgnoredLiteral(trimmed, opts)) return;
   if (ENTROPY_RULES.ignoredValuePrefixes.test(trimmed)) return;
   if (ENTROPY_RULES.uuidPattern.test(trimmed)) return;

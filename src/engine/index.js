@@ -11,7 +11,7 @@ import { detectFormat } from './detect.js';
 import { processJsonNode, sortObjectKeys } from '../parsers/json.js';
 import { processYamlText } from '../parsers/yaml.js';
 import { processEnvText } from '../parsers/env.js';
-import { processXmlText } from '../parsers/xml.js';
+import { processXmlText, processXmlFallbackText } from '../parsers/xml.js';
 import { processHttpOrPlainText } from '../parsers/text.js';
 
 export function normalizeOptions(rawOpts = {}) {
@@ -96,8 +96,8 @@ export function redactContent(rawInput, rawOpts = {}, deps = {}) {
       ctx.formatCode = 'xml-fallback';
       ctx.detectedFormat = 'Malformed XML (text fallback)';
       ctx.suggestedExt = '.xml';
-      ctx.warnings.push(`Invalid XML (${err.message}). Applied line-by-line redaction without degrading to HTML.`);
-      return { output: processHttpOrPlainText(cleanInput, opts, ctx), ...ctx };
+      ctx.warnings.push(`Invalid XML (${err.message}). Applied XML-aware fallback redaction without degrading to HTML.`);
+      return { output: processXmlFallbackText(cleanInput, opts, ctx), ...ctx };
     }
   }
 

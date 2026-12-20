@@ -100,10 +100,12 @@ describe('Declarative Rule Registry & Classifiers', () => {
     assert.equal(isGlobalUnicastIPv6('12:34:56'), false);
   });
 
-  it('computes Shannon entropy accurately', () => {
+  it('computes Shannon entropy accurately across ASCII and Unicode inputs', () => {
+    assert.equal(shannonEntropy(''), 0);
     assert.equal(shannonEntropy('aaaaaaaaaa'), 0);
     assert.ok(shannonEntropy('Xq9Lm2Kp8Vw4Zr7Tn1Yb5Hc3Jf6Ds0Qa') >= 3.9);
     assert.ok(shannonEntropy('9f8e7d6c5b4a39281726354453627180') >= 3.25);
+    assert.ok(shannonEntropy('claveUltraSecretaConÑyÁéíóú12345') > 3.5);
   });
 
   it('precompiles custom terms longest-first and never corrupts <REDACTED> or [REDACTED] placeholders', () => {

@@ -7,7 +7,7 @@ Homelab Redactor is designed to sanitize sensitive infrastructure files **strict
 - **Zero external dependencies**: no CDNs, no remote fonts, no analytics, no telemetry, and no third-party npm packages in runtime or development builds.
 - **Verifiable Content Security Policy (CSP)**:
   - The standalone single-file download (`homelab-redactor.html`) ships with:
-    `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';`
+    `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none';`
   - The GitHub Pages deployment ships with:
     `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';`
 - **No `innerHTML` rendering**: the visual highlight, diff view, and audit tables construct DOM nodes exclusively via `document.createTextNode` and `.textContent`, preventing DOM XSS even when inspecting hostile HTML/XML/SVG payloads.

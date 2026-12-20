@@ -15,8 +15,11 @@ export function wrapQuote(val, quoteChar, escapeDouble = false) {
 
 export function stripQuotes(s) {
   const t = s.trim();
-  if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))) {
-    return { quote: t[0], inner: t.slice(1, -1) };
+  if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
+    return { quote: '"', inner: t.slice(1, -1) };
+  }
+  if (t.length >= 2 && t.startsWith("'") && t.endsWith("'")) {
+    return { quote: "'", inner: t.slice(1, -1).replace(/''/g, "'") };
   }
   return { quote: '', inner: t };
 }
@@ -119,7 +122,7 @@ export function redactQuotedKeyValue(key, valPart, location, opts, ctx) {
   const trailWs = valPart.match(/\s*$/)[0];
   const { quote, inner } = stripQuotes(valPart);
 
-  if (quote === '"' && /^(?:\{\\"|\[\s*\{\\")/.test(inner.trim())) {
+  if (quote === '"' && /^(?:\{\s*\\"|\[\s*(?:\{\s*\\"|\\"))/.test(inner.trim())) {
     const decoded = unescapeDoubleQuotedJson(inner);
     const redacted = redactKeyValue(key, decoded, location, opts, ctx);
     if (redacted === decoded) return valPart;
