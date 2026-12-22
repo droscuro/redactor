@@ -8,6 +8,12 @@ import {
   checkSuspiciousEntropy
 } from '../rules/helpers.js';
 import { redactInlineText, redactQueryStringInUrl, redactCookiePairs } from '../engine/inline.js';
+import {
+  createSecretHeredocTracker,
+  processSecretHeredocLine,
+  scanInlineSuspiciousTokens,
+  isShellPrefixEnvLine
+} from '../engine/shell.js';
 import { processJsonNode } from './json.js';
 import { stripQuotes, splitValueAndComment, redactQuotedKeyValue } from './quotes.js';
 import { createPemTracker, processPemLine, flushPemTracker } from './pem.js';
@@ -44,15 +50,17 @@ function tryRedactFormUrlEncodedLine(line, lineNo, opts, ctx) {
 }
 
 /**
- * Dedicated HTTP / plain-text processor.
+ * Dedicated HTTP / shell / plain-text processor.
  * Properly handles multi-message HTTP traces, request-line relative query strings,
  * Cookie / Set-Cookie / Authorization and custom sensitive headers, JSON & form-urlencoded
- * HTTP bodies (preserving trailing newlines), multiline PEM keys, and ad-hoc KEY=VAL / key: val snippets.
+ * HTTP bodies (preserving trailing newlines), multiline PEM keys, secret-file heredocs,
+ * and ad-hoc / commented KEY=VAL or key: val snippets.
  */
 export function processHttpOrPlainText(text, opts, ctx) {
   const lines = text.split(/\r?\n/);
   const result = [];
   const pemTracker = createPemTracker();
+  const heredocTracker = createSecretHeredocTracker();
   let inHttpMessage = false;
   let seenHeaderLine = false;
 
@@ -61,6 +69,10 @@ export function processHttpOrPlainText(text, opts, ctx) {
     const lineNo = i + 1;
 
     if (processPemLine(line, lineNo, pemTracker, opts, ctx, result)) {
+      continue;
+    }
+
+    if (processSecretHeredocLine(line, lineNo, heredocTracker, opts, ctx, result)) {
       continue;
     }
 
@@ -131,6 +143,28 @@ export function processHttpOrPlainText(text, opts, ctx) {
     if (HTTP_RESPONSE_LINE_RE.test(line)) {
       inHttpMessage = true;
       result.push(redactInlineText(line, `L${lineNo}`, opts, ctx));
+      continue;
+    }
+
+    // Commented KEY=VAL lines inside pasted shell scripts / .env heredocs (excluding #! shebangs)
+    const trimmed = line.trim();
+    if (trimmed.startsWith('#') && !trimmed.startsWith('#!')) {
+      const cPrefixMatch = line.match(/^(\s*#+\s*)(.*)$/);
+      if (cPrefixMatch) {
+        const [, cPrefix, cBody] = cPrefixMatch;
+        const cEnv = cBody.match(/^((?:export\s+)?)([A-Za-z_][A-Za-z0-9_./-]*)(\s*=\s*)(.*)$/);
+        if (cEnv) {
+          const [, expPref, k, eqSep, rest] = cEnv;
+          const { valPart, trailingComment } = splitValueAndComment(rest);
+          const renderedVal = redactQuotedKeyValue(k, valPart, `L${lineNo} (comment):${k}`, opts, ctx);
+          const safeComment = trailingComment ? redactInlineText(trailingComment, `L${lineNo} (comment)`, opts, ctx) : '';
+          result.push(`${cPrefix}${expPref}${k}${eqSep}${renderedVal}${safeComment}`);
+          continue;
+        }
+      }
+      const afterComment = redactInlineText(line, `L${lineNo} (comment)`, opts, ctx);
+      scanInlineSuspiciousTokens(afterComment, `L${lineNo} (comment)`, opts, ctx);
+      result.push(afterComment);
       continue;
     }
 
@@ -210,9 +244,9 @@ export function processHttpOrPlainText(text, opts, ctx) {
       continue;
     }
 
-    // Ad-hoc KEY=VAL lines pasted inside plain text / logs
+    // Ad-hoc KEY=VAL lines pasted inside plain text / logs / shell heredocs
     const envMatch = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_./-]*)(\s*=\s*)(.*)$/);
-    if (envMatch) {
+    if (envMatch && !isShellPrefixEnvLine(envMatch[1], envMatch[4])) {
       const [, prefix, key, eqSep, rest] = envMatch;
       const { valPart, trailingComment } = splitValueAndComment(rest);
       const renderedVal = redactQuotedKeyValue(key, valPart, `L${lineNo}:${key}`, opts, ctx);
@@ -221,7 +255,9 @@ export function processHttpOrPlainText(text, opts, ctx) {
       continue;
     }
 
-    result.push(redactInlineText(line, `L${lineNo}`, opts, ctx));
+    const afterInline = redactInlineText(line, `L${lineNo}`, opts, ctx);
+    scanInlineSuspiciousTokens(afterInline, `L${lineNo}`, opts, ctx);
+    result.push(afterInline);
   }
 
   flushPemTracker(pemTracker, lines.length, opts, ctx, result);

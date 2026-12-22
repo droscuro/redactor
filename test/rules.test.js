@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { VALUE_SIGNATURE_RULES } from '../src/rules/registry.js';
+import { VALUE_SIGNATURE_RULES, SHELL_SECRET_RULES } from '../src/rules/registry.js';
+import { isRawSecretFilePath } from '../src/engine/shell.js';
 import {
   buildNormalizedSet,
   isSensitiveKeyName,
@@ -21,6 +22,51 @@ describe('Declarative Rule Registry & Classifiers', () => {
       if (i > 0) {
         assert.ok(rule.priority >= VALUE_SIGNATURE_RULES[i - 1].priority);
       }
+    }
+    assert.equal(SHELL_SECRET_RULES.id, 'shell_secret_commands');
+  });
+
+  it('classifies raw secret file targets accurately while excluding public keys and structured configs', () => {
+    const secretTargets = [
+      '/etc/restic-b2/b2.pass',
+      '/etc/restic-b2/local.pass',
+      '/etc/app/db.password',
+      '/etc/wireguard/private.key',
+      '/etc/wireguard/wg0.key',
+      '/etc/app/jwt.secret',
+      '/etc/app/cf.token',
+      '/etc/app/api.psk',
+      '/etc/nginx/.htpasswd',
+      '/root/.pgpass',
+      '/root/.netrc',
+      '/run/secrets/db_pass',
+      '/run/secrets/api',
+      '/etc/app/b2_password.txt',
+      '/etc/app/b2pass',
+      '"$B2_PASS_FILE"',
+      '${DB_PASSWORD_FILE}'
+    ];
+    for (const p of secretTargets) {
+      assert.equal(isRawSecretFilePath(p), true, `Expected "${p}" to be classified as raw secret file`);
+    }
+
+    const nonSecretTargets = [
+      '/etc/restic-b2/config.env',
+      '/usr/local/bin/restic-b2-copy.sh',
+      '/etc/systemd/system/restic-b2-copy.service',
+      '/etc/wireguard/public.key',
+      '/root/.ssh/id_ed25519.pub',
+      '/etc/ssl/server.crt',
+      '/run/secrets/config.json',
+      '/dev/null',
+      '/tmp/status.txt',
+      '/tmp/bypass.txt',
+      '/tmp/compass',
+      '"$CONFIG_FILE"',
+      '"$PUBLIC_KEY_FILE"'
+    ];
+    for (const p of nonSecretTargets) {
+      assert.equal(isRawSecretFilePath(p), false, `Expected "${p}" NOT to be classified as raw secret file`);
     }
   });
 

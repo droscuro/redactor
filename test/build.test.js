@@ -72,6 +72,11 @@ describe('Zero-Dependency Single-File & GitHub Pages Builds', () => {
     assert.ok(html.includes('$$2y$$'), 'Double-dollar sequences must survive single-file bundling verbatim');
     const traefikRes = engine.redactContent('label: "admin:$$2y$$10$$abcdefghijklmnopqrstuv1234567890123456789012345678901"');
     assert.ok(traefikRes.output.includes('<REDACTED_HASH>'));
+
+    // Verify shell secret-file redaction with bash -c escaped quotes survives single-file bundling
+    const shellRes = engine.redactContent(`printf "%s\\n" '\\''BundledShellSecret99!'\\'' > /etc/restic-b2/b2.pass`);
+    assert.ok(!shellRes.output.includes('BundledShellSecret99!'));
+    assert.equal(shellRes.output, `printf "%s\\n" '\\''<REDACTED>'\\'' > /etc/restic-b2/b2.pass`);
   });
 
   it('builds dist/pages/ with strict default-src self CSP and zero unsafe-inline or inline HTML styles', () => {

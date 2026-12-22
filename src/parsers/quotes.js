@@ -1,6 +1,9 @@
 import { redactKeyValue } from '../engine/keyValue.js';
 
 export function wrapQuote(val, quoteChar, escapeDouble = false) {
+  if (quoteChar === "'\\''") {
+    return `'\\''${val}'\\''`;
+  }
   if (quoteChar === '"') {
     if (escapeDouble) {
       return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -15,6 +18,9 @@ export function wrapQuote(val, quoteChar, escapeDouble = false) {
 
 export function stripQuotes(s) {
   const t = s.trim();
+  if (t.length >= 8 && t.startsWith("'\\''") && t.endsWith("'\\''")) {
+    return { quote: "'\\''", inner: t.slice(4, -4) };
+  }
   if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
     return { quote: '"', inner: t.slice(1, -1) };
   }
@@ -52,6 +58,16 @@ export function findClosingQuote(str, startIdx, quoteChar) {
 
 export function splitValueAndComment(rest) {
   const trimmedRest = rest.trim();
+  if (trimmedRest.startsWith("'\\''")) {
+    const firstIdx = rest.indexOf("'\\''");
+    const closeIdx = rest.indexOf("'\\''", firstIdx + 4);
+    if (closeIdx > firstIdx) {
+      return {
+        valPart: rest.slice(0, closeIdx + 4),
+        trailingComment: rest.slice(closeIdx + 4)
+      };
+    }
+  }
   if (trimmedRest && (trimmedRest[0] === '"' || trimmedRest[0] === "'")) {
     const q = trimmedRest[0];
     const firstIdx = rest.indexOf(q);

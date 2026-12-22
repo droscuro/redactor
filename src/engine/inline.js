@@ -17,6 +17,10 @@ import {
   shouldSkipSecretValue,
   applyCustomTermsSafe
 } from '../rules/helpers.js';
+import {
+  redactShellSecrets,
+  redactInlineShellAssignments
+} from './shell.js';
 
 export function redactQueryStringInUrl(urlStr, location, opts, ctx) {
   const qIdx = urlStr.indexOf('?');
@@ -228,15 +232,17 @@ export function redactInlineText(text, location, opts, ctx, forceUrls = false) {
 
     if (out.includes('--')) {
       CLI_FLAG_RULES.inlineFlag.lastIndex = 0;
-      out = out.replace(CLI_FLAG_RULES.inlineFlag, (match, flag, sep, escDqVal, dqVal, sqVal, bareVal) => {
+      out = out.replace(CLI_FLAG_RULES.inlineFlag, (match, flag, sep, shSqVal, escDqVal, dqVal, sqVal, bareVal) => {
         if (bareVal !== undefined && /^\s+$/.test(sep) && bareVal.startsWith('-')) {
           return match;
         }
-        const secretVal = escDqVal !== undefined
-          ? escDqVal
-          : (dqVal !== undefined ? dqVal : (sqVal !== undefined ? sqVal : bareVal));
+        const secretVal = shSqVal !== undefined
+          ? shSqVal
+          : (escDqVal !== undefined ? escDqVal : (dqVal !== undefined ? dqVal : (sqVal !== undefined ? sqVal : bareVal)));
         if (shouldSkipSecretValue(secretVal, opts)) return match;
-        const quote = escDqVal !== undefined ? '\\"' : (dqVal !== undefined ? '"' : (sqVal !== undefined ? "'" : ''));
+        const quote = shSqVal !== undefined
+          ? "'\\''"
+          : (escDqVal !== undefined ? '\\"' : (dqVal !== undefined ? '"' : (sqVal !== undefined ? "'" : '')));
         const ph = makePlaceholder('SECRET', secretVal, opts, ctx);
         ctx.audit.push({ location, rule: 'Sensitive CLI flag', detail: `${secretVal.length} chars → ${ph}` });
         return `${flag}${sep}${quote}${ph}${quote}`;
@@ -247,21 +253,25 @@ export function redactInlineText(text, location, opts, ctx, forceUrls = false) {
       CLI_FLAG_RULES.curlUserFlag.lastIndex = 0;
       out = out.replace(
         CLI_FLAG_RULES.curlUserFlag,
-        (match, flag, sep, eUser, ePass, dqUser, dqPass, sqUser, sqPass, bUser, bPass) => {
-          const user = eUser !== undefined
-            ? eUser
-            : (dqUser !== undefined ? dqUser : (sqUser !== undefined ? sqUser : bUser));
-          const pass = ePass !== undefined
-            ? ePass
-            : (dqPass !== undefined ? dqPass : (sqPass !== undefined ? sqPass : bPass));
+        (match, flag, sep, shUser, shPass, eUser, ePass, dqUser, dqPass, sqUser, sqPass, bUser, bPass) => {
+          const user = shUser !== undefined
+            ? shUser
+            : (eUser !== undefined ? eUser : (dqUser !== undefined ? dqUser : (sqUser !== undefined ? sqUser : bUser)));
+          const pass = shPass !== undefined
+            ? shPass
+            : (ePass !== undefined ? ePass : (dqPass !== undefined ? dqPass : (sqPass !== undefined ? sqPass : bPass)));
           if (shouldSkipSecretValue(pass, opts)) return match;
-          const quote = eUser !== undefined ? '\\"' : (dqUser !== undefined ? '"' : (sqUser !== undefined ? "'" : ''));
+          const quote = shUser !== undefined
+            ? "'\\''"
+            : (eUser !== undefined ? '\\"' : (dqUser !== undefined ? '"' : (sqUser !== undefined ? "'" : '')));
           const ph = makePlaceholder('SECRET', pass, opts, ctx);
           ctx.audit.push({ location, rule: 'CLI basic auth credential', detail: `${pass.length} chars → ${ph}` });
           return `${flag}${sep}${quote}${user}:${ph}${quote}`;
         }
       );
     }
+
+    out = redactShellSecrets(out, location, opts, ctx);
 
     if (out.includes('Bearer') || out.includes('Basic')) {
       HEADER_RULES.authSchemeInline.lastIndex = 0;
@@ -286,6 +296,10 @@ export function redactInlineText(text, location, opts, ctx, forceUrls = false) {
         });
       }
     }
+  }
+
+  if (opts.keys && out.includes('=')) {
+    out = redactInlineShellAssignments(out, location, opts, ctx);
   }
 
   if (opts.emails && out.includes('@')) {

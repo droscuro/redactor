@@ -62,9 +62,31 @@ export const HEADER_RULES = Object.freeze({
 });
 
 export const CLI_FLAG_RULES = Object.freeze({
-  sensitiveFlagName: /^--(?:password|passwd|pass|token|api-key|apikey|secret|master-key|auth-token|authkey|preauthkey|private-key|client-secret|webhook-secret|license-key|access-key|secret-key|signing-key|encryption-key|passphrase)$/i,
-  inlineFlag: /(--(?:password|passwd|pass|token|api-key|apikey|secret|master-key|auth-token|authkey|preauthkey|private-key|client-secret|webhook-secret|license-key|access-key|secret-key|signing-key|encryption-key|passphrase))(=|\s+)(?:\\"([^"\\\r\n]+)\\"|"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'\\,\]]+))/gi,
-  curlUserFlag: /((?:^|\s)(?:--proxy-user|--user|-u))(=|\s+)(?:\\"([^"\\\r\n:]+):([^"\\\r\n]+)\\"|"([^"\r\n:]+):([^"\r\n]+)"|'([^'\r\n:]+):([^'\r\n]+)'|([^\s"'\\:]+):([^\s"'\\]+))/gi
+  sensitiveFlagName: /^--(?:password|passwd|pass|token|api-key|apikey|secret|master-key|auth-token|authkey|preauthkey|private-key|preshared-key|client-secret|webhook-secret|license-key|access-key|access-key-id|secret-key|secret-access-key|signing-key|encryption-key|passphrase|app-key|bot-token|bearer-token|refresh-token|session-token|csrf-token|db-password|root-password|admin-password|smtp-password|proxy-password|restic-password|borg-passphrase)$/i,
+  inlineFlag: /(--(?:password|passwd|pass|token|api-key|apikey|secret|master-key|auth-token|authkey|preauthkey|private-key|preshared-key|client-secret|webhook-secret|license-key|access-key|access-key-id|secret-key|secret-access-key|signing-key|encryption-key|passphrase|app-key|bot-token|bearer-token|refresh-token|session-token|csrf-token|db-password|root-password|admin-password|smtp-password|proxy-password|restic-password|borg-passphrase))(=|\s+)(?:'\\''([^'\r\n]+)'\\''|\\"([^"\\\r\n]+)\\"|"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'\\,\]]+))/gi,
+  curlUserFlag: /((?:^|\s)(?:--proxy-user|--user|-u))(=|\s+)(?:'\\''([^'\r\n:]+):([^'\r\n]+)'\\''|\\"([^"\\\r\n:]+):([^"\\\r\n]+)\\"|"([^"\r\n:]+):([^"\r\n]+)"|'([^'\r\n:]+):([^'\r\n]+)'|([^\s"'\\:]+):([^\s"'\\]+))/gi
+});
+
+export const SHELL_SECRET_RULES = Object.freeze({
+  id: 'shell_secret_commands',
+  layer: 2,
+  description: 'Detects shell commands writing literal secrets to secret files (printf/echo/tee/here-string/heredoc), piping secrets into credential sinks, passing credential CLI arguments, and inline shell KEY=VAL assignments.',
+  nonSecretFileExt: /\.(?:pub|crt|cer|der|csr|p7b|p7c|sh|bash|zsh|fish|ps1|py|js|mjs|cjs|ts|go|rs|c|h|java|rb|php|pl|lua|sql|env|yml|yaml|json|xml|toml|ini|conf|cfg|properties|hcl|tf|service|timer|socket|target|mount|automount|path|slice|scope|md|markdown|rst|html|htm|css|log|out|err|example|sample|template|tmpl|dist|lock|pid|bak|old|orig)$/i,
+  publicFileStem: /(?:^|[._-])(?:public|pubkey|pub|cert|certificate|cacert|ca-cert|fullchain|chain)(?:[._-]|$)/i,
+  secretFileExt: /\.(?:pass|passwd|password|passphrase|pwd|pw|secret|secrets|token|tok|psk|key|priv|privkey|htpasswd|pgpass|netrc|cred|creds|credentials)$/i,
+  secretDotfile: /^(?:\.pgpass|\.netrc|\.htpasswd|\.passwd-s3fs|\.restic-pass(?:word)?|\.borg-pass(?:phrase)?|\.b2pass|\.s3pass|htpasswd|pgpass|netrc|passwd-s3fs|credentials|secrets?)$/i,
+  secretDirPath: /(?:^|\/)(?:run\/secrets|etc\/secrets|var\/secrets|secrets)\/[^/\s]+$/i,
+  genericTextExt: /\.(?:txt|dat|raw|val)$/i,
+  secretFileStem: /(?:(?:^|[._-])(?:pass|passwd|password|passphrase|pwd|pw|secret|secrets|token|apikey|api[_-]?key|access[_-]?key|private[_-]?key|privkey|preshared|psk|master[_-]?key|signing[_-]?key|encrypt(?:ion)?[_-]?key|auth[_-]?key|authkey|preauthkey|credential|credentials|creds?|htpasswd|pgpass|netrc|otp[_-]?seed|totp|recovery[_-]?code|app[_-]?key|b2[_-]?key|restic[_-]?pass)(?:$|[._-])|(?:^|[._-])(?:db|b2|s3|restic|borg|root|admin|smtp|mail|mysql|pg|postgres|redis|mongo|ht|wg|ssh|vpn|api|app|master|priv|private|auth|preauth|access|secret|signing|encrypt(?:ion)?|preshared|client|webhook|session|cookie|jwt|bot|ha|hass|cf|aws|gcp|azure|bouncer|lapi|enroll|license|licence)(?:pass(?:word|wd|phrase)?|pwd|pw|secret|token|key|creds?)(?:$|[._-]))/i,
+  secretPathVarName: /^(?:[A-Z0-9_]*_)?(?:PASS|PASSWD|PASSWORD|PASSPHRASE|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|MASTER_?KEY|ACCESS_?KEY|CRED|CREDS|CREDENTIAL|PSK)_?FILE$/i,
+  shellPromptLine: /^\[?[A-Za-z0-9._-]+@[A-Za-z0-9._-]+(?:[:\s][^$#\n]*)?\]?[$#]\s/,
+  falsePositives: [
+    'printf "%s\\n" "$RESTIC_PASSWORD" > /etc/restic-b2/local.pass (env var reference preserved)',
+    'cat <<\'EOF\' > /etc/restic-b2/config.env (structured config file parsed line-by-line)',
+    'eval "$(grep -E "^export RESTIC_PASSWORD=" /var/lib/.../job.sh)" (regex string, not assignment)',
+    'echo "pubdata" > /etc/wireguard/public.key (public key filename excluded)',
+    'echo "OK: sintaxis válida" > /tmp/status.txt (non-secret target file)'
+  ]
 });
 
 export const QUERY_PARAM_RULES = Object.freeze({
@@ -293,7 +315,7 @@ export const VALUE_SIGNATURE_RULES = Object.freeze([
 
 export const NETWORK_IDENTITY_RULES = Object.freeze({
   // Bounded RFC 3986 scheme length ({0,24}) & strict authority delimiters prevent ReDoS and cross-field corruption
-  urlCredTest: /\b[a-z][a-z0-9+.-]{0,24}:\/\/[^\/\s:?#@"'<>[\]{},;]*:[^\/\s?#@"'<>[\]{},;]+@/i,
+  urlCredTest: /\b[a-z][a-z0-9+.-]{0,24}:\/\/[^\/\s:?#@"'<>[\]{},;]*:(?:<REDACTED(?:_[A-Z0-9-]+)*>|\[REDACTED(?:_[A-Z0-9-]+)*\]|[^\/\s?#@"'<>[\]{},;]+)@/i,
   urlCred: /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^\/\s:?#@"'<>[\]{},;]*):([^\/\s?#@"'<>[\]{},;]+)@/gi,
   urlWithQuery: /\b[a-z][a-z0-9+.-]{0,24}:\/\/(?:<REDACTED[^>]*>|\[REDACTED[^\]]*\]|[^\s"'<>])+?\?(?:<REDACTED[^>]*>|\[REDACTED[^\]]*\]|[^\s"'<>)\];}])+/gi,
   relativeUrlWithQuery: /(^|[\s"'=(,])(\/[A-Za-z0-9_./-]*\?(?:<REDACTED[^>]*>|\[REDACTED[^\]]*\]|[^\s"'<>)\];}])+)/g,
@@ -308,8 +330,11 @@ export const ENTROPY_RULES = Object.freeze({
   maxLength: 256,
   genericThreshold: 3.9,
   hexThreshold: 3.25,
+  inlineGenericThreshold: 4.0,
+  inlineHexThreshold: 3.35,
   pureHexPattern: /^[0-9a-f]{32,128}$/i,
   nonSecretHashLocation: /(?:sha256|sha512|sha1|md5|checksum|digest|revision|ref\.name|commit|etag|fingerprint|build_id|image_id|partuuid)/i,
-  ignoredValuePrefixes: /^(?:https?:\/\/|\/|\.\/|ghcr\.io|lscr\.io|docker\.io|gcr\.io|quay\.io|sha256:)/i,
-  uuidPattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  ignoredValuePrefixes: /^(?:(?:[a-z][a-z0-9+.-]{0,15}:)?(?:https?|wss?|sftp|ftp|ssh|postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?):\/\/|\/|\.\/|\.\.\/|ghcr\.io|lscr\.io|docker\.io|gcr\.io|quay\.io|sha256:|sha512:)/i,
+  uuidPattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  embeddedUuidPattern: /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
 });

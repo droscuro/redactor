@@ -6,8 +6,9 @@ import {
   isSensitiveKeyName,
   shannonEntropy
 } from '../rules/helpers.js';
-import { VALUE_SIGNATURE_RULES } from '../rules/registry.js';
+import { VALUE_SIGNATURE_RULES, SHELL_SECRET_RULES } from '../rules/registry.js';
 import { detectFormat } from './detect.js';
+import { isRawSecretFilePath } from './shell.js';
 import { processJsonNode, sortObjectKeys } from '../parsers/json.js';
 import { processYamlText } from '../parsers/yaml.js';
 import { processEnvText } from '../parsers/env.js';
@@ -128,6 +129,8 @@ export {
   isGlobalUnicastIPv6,
   isPrivateOrSpecialIPv4,
   isSensitiveKeyName,
+  isRawSecretFilePath,
   shannonEntropy,
-  VALUE_SIGNATURE_RULES
+  VALUE_SIGNATURE_RULES,
+  SHELL_SECRET_RULES
 };
