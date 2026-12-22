@@ -1,6 +1,6 @@
 {
   "name": "homelab-redactor",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "100% offline, zero-dependency, auditable secret redactor for homelab configs (Docker Compose, Cosmos Cloud JSON, .env, OPNsense XML, HTTP traces).",
   "type": "module",
   "license": "MIT",

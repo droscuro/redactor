@@ -524,4 +524,156 @@ describe('Format Detection & Parser Edge Cases', () => {
     assert.equal(p2.output, p1.output);
     assert.equal(p2.suspicious.length, 0);
   });
+
+  it('redacts passwords written to secret files inside bash -c terminal sessions while preserving env vars, grep, and systemd units', () => {
+    const terminalTranscript = [
+      'user@homelab:~ $ sudo install -d -m 700 /etc/restic-b2',
+      "sudo bash -c '",
+      'set -euo pipefail',
+      'umask 077',
+      'eval "$(grep -E "^export RESTIC_PASSWORD=" /var/lib/openmediavault/restic/restic-job-00000000-0000-0000-0000-000000000001.sh)"',
+      'printf "%s\\n" "$RESTIC_PASSWORD" > /etc/restic-b2/local.pass',
+      `printf "%s\\n" '\\''SynthResticPass2026AbCdEfGh12345'\\'' > /etc/restic-b2/b2.pass`,
+      'stat -c "%a %U:%G %s bytes %n" /etc/restic-b2/local.pass /etc/restic-b2/b2.pass',
+      "'",
+      `user@homelab:~ $ sudo bash -c 'umask 077; cat <<'\\''EOF'\\'' > /etc/restic-b2/config.env`,
+      'LOCAL_PASS_FILE="/etc/restic-b2/local.pass"',
+      'B2_REPO="s3:https://s3.example.com/homelab-backups/node01/s3-backups"',
+      'B2_PASS_FILE="/etc/restic-b2/b2.pass"',
+      'AWS_ACCESS_KEY_ID="001a2b3c4d5e6f0000000001"',
+      'AWS_SECRET_ACCESS_KEY="SynthAwsSecretKeyForUnitTest12345678"',
+      '# OLD_B2_SECRET="CommentedOldSecret2026!"',
+      'KEEP_DAILY=14',
+      "EOF'",
+      'OK: sintaxis válida',
+      'OK: unidades válidas'
+    ].join('\n');
+
+    assert.equal(detectFormat(terminalTranscript), 'text');
+
+    for (const fmt of ['auto', 'text', 'env', 'yaml']) {
+      const res = redactContent(terminalTranscript, { formatMode: fmt, correlated: true });
+      assert.ok(!res.output.includes('SynthResticPass2026AbCdEfGh12345'), `Leaked b2.pass secret in mode ${fmt}`);
+      assert.ok(!res.output.includes('001a2b3c4d5e6f0000000001'), `Leaked AWS key id in mode ${fmt}`);
+      assert.ok(!res.output.includes('SynthAwsSecretKeyForUnitTest12345678'), `Leaked AWS secret in mode ${fmt}`);
+      assert.ok(!res.output.includes('CommentedOldSecret2026!'), `Leaked commented secret in mode ${fmt}`);
+      assert.ok(res.output.includes(`printf "%s\\n" '\\''<REDACTED_1>'\\'' > /etc/restic-b2/b2.pass`));
+      assert.ok(res.output.includes('printf "%s\\n" "$RESTIC_PASSWORD" > /etc/restic-b2/local.pass'));
+      assert.ok(res.output.includes('eval "$(grep -E "^export RESTIC_PASSWORD=" /var/lib/openmediavault/restic/restic-job-00000000-0000-0000-0000-000000000001.sh)"'));
+      assert.ok(res.output.includes('B2_PASS_FILE="/etc/restic-b2/b2.pass"'));
+      assert.ok(res.output.includes('KEEP_DAILY=14'));
+      assert.equal(res.suspicious.length, 0, `Unexpected suspicious alert in mode ${fmt}: ${JSON.stringify(res.suspicious)}`);
+
+      // Strict idempotency
+      const pass2 = redactContent(res.output, { formatMode: fmt, correlated: true });
+      assert.equal(pass2.output, res.output);
+      assert.equal(pass2.audit.length, 0);
+    }
+  });
+
+  it('redacts shell pipes, here-strings, secret-file heredocs, and credential CLI tools without false positives', () => {
+    const shellCases = [
+      [`sudo bash -c 'printf "%s\\n" '\\''OneLineBashSecret1!'\\'' > /etc/restic-b2/b2.pass'`, 'OneLineBashSecret1!', `sudo bash -c 'printf "%s\\n" '\\''<REDACTED>'\\'' > /etc/restic-b2/b2.pass'`],
+      [`printf 'DirectPrintfSecret2!\\n' > /etc/restic-b2/b2.pass`, 'DirectPrintfSecret2!', `printf '<REDACTED>\\n' > /etc/restic-b2/b2.pass`],
+      [`printf "%s" "VarPathSecret3!" >> "$B2_PASS_FILE"`, 'VarPathSecret3!', `printf "%s" "<REDACTED>" >> "$B2_PASS_FILE"`],
+      [`echo -n "TeePipeSecret4!" | sudo tee /etc/restic-b2/b2.pass > /dev/null`, 'TeePipeSecret4!', `echo -n "<REDACTED>" | sudo tee /etc/restic-b2/b2.pass > /dev/null`],
+      [`echo BareSecret5! > /run/secrets/db_pass`, 'BareSecret5!', `echo <REDACTED> > /run/secrets/db_pass`],
+      [`echo "TrPipeSecret6!" | tr -d '\\n' > /etc/app/master.key`, 'TrPipeSecret6!', `echo "<REDACTED>" | tr -d '\\n' > /etc/app/master.key`],
+      [`> /etc/app/api.token printf "%s" 'LeadRedirSecret7!'`, 'LeadRedirSecret7!', `> /etc/app/api.token printf "%s" '<REDACTED>'`],
+      [`sudo tee /etc/restic-b2/b2.pass <<< 'HereStrSecret8!' >/dev/null`, 'HereStrSecret8!', `sudo tee /etc/restic-b2/b2.pass <<< '<REDACTED>' >/dev/null`],
+      [`cat <<< "CatHereSecret9!" > /etc/app/db.password`, 'CatHereSecret9!', `cat <<< "<REDACTED>" > /etc/app/db.password`],
+      [`echo 'root:RootChPass10!' | sudo chpasswd`, 'RootChPass10!', `echo 'root:<REDACTED>' | sudo chpasswd`],
+      [`sudo chpasswd <<< 'admin:AdminChPass11!'`, 'AdminChPass11!', `sudo chpasswd <<< 'admin:<REDACTED>'`],
+      [`printf "%s" "DockerSec12!" | docker secret create db_password -`, 'DockerSec12!', `printf "%s" "<REDACTED>" | docker secret create db_password -`],
+      [`echo "WgPrivKeySynth1234567890=" | wg pubkey > /etc/wireguard/public.key`, 'WgPrivKeySynth1234567890=', `echo "<REDACTED>" | wg pubkey > /etc/wireguard/public.key`],
+      [`echo "SudoStdin13!" | sudo -S systemctl restart nginx`, 'SudoStdin13!', `echo "<REDACTED>" | sudo -S systemctl restart nginx`],
+      [`echo "HtStdin14!" | htpasswd -i /etc/nginx/.htpasswd admin`, 'HtStdin14!', `echo "<REDACTED>" | htpasswd -i /etc/nginx/.htpasswd admin`],
+      [`htpasswd -nbB admin 'HtBatch15!'`, 'HtBatch15!', `htpasswd -nbB admin '<REDACTED>'`],
+      [`htpasswd -b /etc/nginx/.htpasswd admin HtFile16!`, 'HtFile16!', `htpasswd -b /etc/nginx/.htpasswd admin <REDACTED>`],
+      [`mosquitto_passwd -b /etc/mosquitto/passwd iotuser MqttPass17!`, 'MqttPass17!', `mosquitto_passwd -b /etc/mosquitto/passwd iotuser <REDACTED>`],
+      [`sshpass -p 'SshPass18!' ssh user@10.0.0.5`, 'SshPass18!', `sshpass -p '<REDACTED>' ssh user@10.0.0.5`],
+      [`sshpass -pSshAttached19! ssh user@10.0.0.5`, 'SshAttached19!', `sshpass -p<REDACTED> ssh user@10.0.0.5`],
+      [`openssl enc -aes-256-cbc -pass pass:OpenSslPass20! -in a -out b`, 'OpenSslPass20!', `openssl enc -aes-256-cbc -pass pass:<REDACTED> -in a -out b`],
+      [`mysql -u root -p'MySqlPass21!' mydb`, 'MySqlPass21!', `mysql -u root -p'<REDACTED>' mydb`],
+      [`mysqldump -uroot -pMySqlBare22! mydb > dump.sql`, 'MySqlBare22!', `mysqldump -uroot -p<REDACTED> mydb > dump.sql`],
+      [`cat <<'EOF' > /etc/restic-b2/b2.pass\nHeredocSecret23!\nEOF`, 'HeredocSecret23!', `cat <<'EOF' > /etc/restic-b2/b2.pass\n<REDACTED>\nEOF`],
+      [`sudo tee /run/secrets/db_password > /dev/null << 'EOF'\nTeeHeredocSecret24!\nEOF`, 'TeeHeredocSecret24!', `sudo tee /run/secrets/db_password > /dev/null << 'EOF'\n<REDACTED>\nEOF`]
+    ];
+
+    for (const [input, secret, expected] of shellCases) {
+      const p1 = redactContent(input);
+      assert.ok(!p1.output.includes(secret), `Secret leaked in: ${input}`);
+      assert.equal(p1.output, expected);
+      const p2 = redactContent(p1.output);
+      assert.equal(p2.output, p1.output, `Not idempotent: ${input}`);
+      assert.equal(p2.audit.length, 0, `Second pass produced audits for: ${input}`);
+    }
+
+    // Truncated secret heredoc must bail out safely when a new shell prompt appears
+    const truncatedHeredoc = [
+      `cat <<'EOF' > /etc/restic-b2/b2.pass`,
+      'TruncatedHeredocPass25!',
+      'user@homelab:~ $ echo "healthy prompt command"'
+    ].join('\n');
+    const truncRes = redactContent(truncatedHeredoc);
+    assert.ok(!truncRes.output.includes('TruncatedHeredocPass25!'));
+    assert.ok(truncRes.output.includes('user@homelab:~ $ echo "healthy prompt command"'));
+
+    // Safe non-secret shell commands must stay untouched
+    const safeShell = [
+      'printf "%s\\n" "$(pwgen -s 32 1)" > /etc/restic-b2/b2.pass',
+      'echo "public-key-value" > /etc/wireguard/public.key',
+      'echo "OK: sintaxis válida" > /tmp/status.txt',
+      'echo "hello" > /tmp/bypass.txt',
+      'mysql -u root -p mydb',
+      'htpasswd -c /etc/nginx/.htpasswd admin',
+      'sshpass -f /etc/ssh.pass ssh user@10.0.0.5',
+      'openssl enc -aes-256-cbc -pass file:/etc/app/key.pass -in a -out b'
+    ];
+    for (const cmd of safeShell) {
+      const res = redactContent(cmd);
+      assert.equal(res.output, cmd, `False positive on safe command: ${cmd}`);
+      assert.equal(res.audit.length, 0);
+    }
+  });
+
+  it('redacts inline shell KEY=VAL assignments, bash-escaped CLI flags, idempotent DB_DSN, and flags unknown inline high-entropy tokens', () => {
+    const inlineCases = [
+      [`sudo bash -c 'RESTIC_PASSWORD="InlinePass1!" restic init'`, `sudo bash -c 'RESTIC_PASSWORD="<REDACTED>" restic init'`],
+      [`sudo bash -c 'export RESTIC_PASSWORD='\\''EscapedInline2!'\\''; restic check'`, `sudo bash -c 'export RESTIC_PASSWORD='\\''<REDACTED>'\\''; restic check'`],
+      [`export RESTIC_PASSWORD='\\''MultiLineBashC3!'\\''`, `export RESTIC_PASSWORD='\\''<REDACTED>'\\''`],
+      [`docker run -e POSTGRES_PASSWORD=DockerEnv4 -e "API_KEY=DockerEnv5" postgres:16`, `docker run -e POSTGRES_PASSWORD=<REDACTED> -e "API_KEY=<REDACTED>" postgres:16`],
+      [`AWS_ACCESS_KEY_ID=AwsKey6 AWS_SECRET_ACCESS_KEY=AwsSec7 restic snapshots`, `AWS_ACCESS_KEY_ID=<REDACTED> AWS_SECRET_ACCESS_KEY=<REDACTED> restic snapshots`],
+      [`user@homelab:~ $ RESTIC_PASSWORD=PromptPass8 restic check`, `user@homelab:~ $ RESTIC_PASSWORD=<REDACTED> restic check`],
+      [`kubectl create secret generic my-sec --from-literal=password=KubePass9`, `kubectl create secret generic my-sec --from-literal=password=<REDACTED>`],
+      [`sudo bash -c 'tool --password '\\''CliEscPass10!'\\'' --port 8080'`, `sudo bash -c 'tool --password '\\''<REDACTED>'\\'' --port 8080'`],
+      [`DB_DSN=postgres://admin:DsnPass11@10.0.0.5:5432/app`, `DB_DSN=postgres://admin:<REDACTED>@10.0.0.5:5432/app`]
+    ];
+
+    for (const [input, expected] of inlineCases) {
+      const p1 = redactContent(input);
+      assert.equal(p1.output, expected);
+      const p2 = redactContent(p1.output);
+      assert.equal(p2.output, p1.output, `Not idempotent: ${input}`);
+      assert.equal(p2.audit.length, 0);
+    }
+
+    // Layer 3 defense-in-depth on unrecognized shell commands with high-entropy literals
+    const unknownCmd = `my-custom-tool --unknown-flag 'Zx9Km4Pq2Vw8Rn5Tb7Yh3Jc6Df1La0Qe' > /tmp/output.txt`;
+    const uRes = redactContent(unknownCmd);
+    assert.ok(uRes.suspicious.some((s) => s.rawValue === 'Zx9Km4Pq2Vw8Rn5Tb7Yh3Jc6Df1La0Qe'));
+
+    // Linear-time O(N) performance on adversarial shell payloads
+    const t0 = performance.now();
+    for (const stress of [
+      'printf ' + 'a '.repeat(10000) + '> /etc/app/b2.pass',
+      'echo ' + "'".repeat(10000) + ' | tee /etc/app/b2.pass',
+      'PASSWORD=a '.repeat(4000),
+      '<<< '.repeat(5000)
+    ]) {
+      redactContent(stress);
+    }
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 500, `Expected linear-time shell parsing (<500ms), took ${elapsedMs.toFixed(1)}ms`);
+  });
 });

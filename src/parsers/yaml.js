@@ -7,6 +7,12 @@ import {
   checkSuspiciousEntropy
 } from '../rules/helpers.js';
 import { redactInlineText } from '../engine/inline.js';
+import {
+  createSecretHeredocTracker,
+  processSecretHeredocLine,
+  scanInlineSuspiciousTokens,
+  isShellPrefixEnvLine
+} from '../engine/shell.js';
 import { redactKeyValue } from '../engine/keyValue.js';
 import {
   wrapQuote,
@@ -258,6 +264,7 @@ export function processYamlText(text, opts, ctx) {
   const lines = text.split(/\r?\n/);
   const result = [];
   const pemTracker = createPemTracker();
+  const heredocTracker = createSecretHeredocTracker();
   let multilineState = null;
   let pendingWrappedKey = null;
   let pendingYamlCliFlag = null;
@@ -280,6 +287,12 @@ export function processYamlText(text, opts, ctx) {
     }
 
     if (processPemLine(line, lineNo, pemTracker, opts, ctx, result)) {
+      pendingYamlCliFlag = null;
+      pendingWrappedKey = null;
+      continue;
+    }
+
+    if (processSecretHeredocLine(line, lineNo, heredocTracker, opts, ctx, result)) {
       pendingYamlCliFlag = null;
       pendingWrappedKey = null;
       continue;
@@ -537,7 +550,7 @@ export function processYamlText(text, opts, ctx) {
     }
 
     const bareEnvMatch = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_./-]*)(\s*=\s*)(.*)$/);
-    if (bareEnvMatch) {
+    if (bareEnvMatch && !isShellPrefixEnvLine(bareEnvMatch[1], bareEnvMatch[4])) {
       const [, prefix, key, eqSep, rest] = bareEnvMatch;
       const { valPart, trailingComment } = splitValueAndComment(rest);
       const renderedVal = redactQuotedKeyValue(key, valPart, `L${lineNo}:${key}`, opts, ctx);
@@ -546,7 +559,9 @@ export function processYamlText(text, opts, ctx) {
       continue;
     }
 
-    result.push(redactInlineText(line, `L${lineNo}`, opts, ctx));
+    const afterInline = redactInlineText(line, `L${lineNo}`, opts, ctx);
+    scanInlineSuspiciousTokens(afterInline, `L${lineNo}`, opts, ctx);
+    result.push(afterInline);
   }
 
   flushMultilineSensitiveBlock(multilineState, opts, ctx, result);
